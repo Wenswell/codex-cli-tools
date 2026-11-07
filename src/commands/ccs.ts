@@ -217,7 +217,7 @@ function listPreview(items: string[], limit = 4): string {
   return items.length <= limit ? items.join(", ") : `${items.slice(0, limit).join(", ")}, +${items.length - limit} more`;
 }
 
-// Additive changes start checked; replacing an existing value or file starts unchecked.
+// Config and instruction updates start checked; template profiles require an explicit selection.
 function configChoices(
   files: ConfigFiles,
   templates: ConfigTemplates,
@@ -231,7 +231,7 @@ function configChoices(
       value: "profiles",
       label: "profiles.json  create",
       hint: imported ? `template profiles + current Codex provider as ${imported}` : "template profiles",
-      checked: true,
+      checked: false,
     });
   } else {
     for (const name of missingTemplateProfiles(parseProfiles(files.profiles), templates.profiles)) {
@@ -239,7 +239,7 @@ function configChoices(
         value: `profile:${name}`,
         label: `profiles.json  add ${name}`,
         hint: templates.profiles.profiles![name].baseURL,
-        checked: true,
+        checked: false,
       });
     }
   }
@@ -260,6 +260,7 @@ function configChoices(
         value: `config:set:${difference.path}`,
         label: `config.toml    ${difference.path}`,
         hint: `${truncateVisible(difference.current, 32)} -> ${truncateVisible(difference.template, 32)}`,
+        checked: true,
         disabled: difference.path === "model_provider" && proxyInstalled ? "proxy installed" : undefined,
       });
     }
@@ -267,7 +268,7 @@ function configChoices(
   if (files.agents === null) {
     choices.push({ value: "agents", label: "AGENTS.md      create", hint: "from the template", checked: true });
   } else if (files.agents !== templates.agents) {
-    choices.push({ value: "agents", label: "AGENTS.md      replace", hint: "with the template; local edits are lost" });
+    choices.push({ value: "agents", label: "AGENTS.md      replace", hint: "with the template; local edits are lost", checked: true });
   }
   return choices;
 }
@@ -657,7 +658,19 @@ function printDiffBlock(file: PreviewFile): void {
   console.log();
   console.log(textBold(file.label));
   console.log(textDim(file.path));
-  console.log(textDim(patch.trimEnd()));
+  for (const line of patch.trimEnd().split("\n")) {
+    if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+      console.log(textDim(line));
+    } else if (line.startsWith("+")) {
+      console.log(textGreen(line));
+    } else if (line.startsWith("-")) {
+      console.log(textRed(line));
+    } else if (line.startsWith("@@")) {
+      console.log(textBlue(line));
+    } else {
+      console.log(textDim(line));
+    }
+  }
 }
 
 function redactPreviewSecrets(content: string): string {

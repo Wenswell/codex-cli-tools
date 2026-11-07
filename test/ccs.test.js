@@ -92,7 +92,7 @@ test("ccs config creates missing files and imports the current Codex provider", 
     await assert.rejects(access(join(home, ".config", "codex-tools", "profiles.json")));
 
     const { output } = await runCcsInteractive(["config"], home, [
-      ["Apply which changes?", KEYS.enter],
+      ["Apply which changes?", `${KEYS.space}${KEYS.enter}`],
       ["Apply changes?", "yes\n"],
     ]);
     assert.match(output, /profiles\.json\s+create\s+template profiles \+ current Codex provider as imported/);
@@ -449,7 +449,7 @@ test("Codex profile launch uses the direct URL and rejects unknown profiles", as
   }
 });
 
-test("ccs config adds missing fields by default and replaces only selected values", async () => {
+test("ccs config selects config updates by default and replaces only selected values", async () => {
   const fixture = [
     'model_provider = "codex"',
     'model = "local-model"',
@@ -465,6 +465,9 @@ test("ccs config adds missing fields by default and replaces only selected value
   ].join("\n");
   const additive = await writeSyncFixture(fixture);
   try {
+    const profilesPath = join(additive, ".config", "codex-tools", "profiles.json");
+    const localProfiles = JSON.stringify({ profiles: { own: { baseURL: "https://own.example", apiKey: "" } }, current: { codex: "own" } });
+    await writeFile(profilesPath, localProfiles, "utf8");
     const { output } = await runCcsInteractive(["config"], additive, [
       ["Apply which changes?", KEYS.enter],
       ["Apply changes?", "yes\n"],
@@ -475,8 +478,9 @@ test("ccs config adds missing fields by default and replaces only selected value
     assert.doesNotMatch(output, /model_providers\.codex\.base_url\s+"https/);
     assert.doesNotMatch(output, /AGENTS\.md\s+replace/);
     const config = await readFile(join(additive, ".codex", "config.toml"), "utf8");
-    assert.match(config, /model = "local-model"/);
-    assert.match(config, /goals = false/);
+    assert.equal(readTopLevelTomlString(config, "model"), templateModel);
+    assert.match(config, /goals = true/);
+    assert.equal(await readFile(profilesPath, "utf8"), localProfiles);
     assert.match(config, /local_only = true/);
     assert.match(config, /personality = "pragmatic"/);
   } finally {
@@ -485,9 +489,9 @@ test("ccs config adds missing fields by default and replaces only selected value
 
   const selected = await writeSyncFixture(fixture);
   try {
-    // Choices: add missing fields (checked), model, model_providers.codex.wire_api, features.goals, ...
+    // Clear defaults, then select only model and wire_api.
     await runCcsInteractive(["config"], selected, [
-      ["Apply which changes?", `${KEYS.space}${KEYS.down}${KEYS.space}${KEYS.down}${KEYS.space}${KEYS.enter}`],
+      ["Apply which changes?", `a${KEYS.down}${KEYS.space}${KEYS.down}${KEYS.space}${KEYS.enter}`],
       ["Apply changes?", "yes\n"],
     ]);
     const config = await readFile(join(selected, ".codex", "config.toml"), "utf8");
@@ -508,7 +512,7 @@ test("ccs config keeps model_provider unselectable while proxy state exists", as
     await mkdir(stateRoot, { recursive: true });
     await writeFile(join(stateRoot, "proxy.json"), "{}", "utf8");
     const { output } = await runCcsInteractive(["config"], home, [
-      ["Apply which changes?", `a${KEYS.enter}`],
+      ["Apply which changes?", KEYS.enter],
       ["Apply changes?", "yes\n"],
     ]);
     assert.match(output, /config\.toml\s+model_provider\s+\(proxy installed\)/);
@@ -520,17 +524,19 @@ test("ccs config keeps model_provider unselectable while proxy state exists", as
   }
 });
 
-test("ccs config compares TOML values semantically and offers AGENTS.md replacement unchecked", async () => {
+test("ccs config compares TOML values semantically and selects AGENTS.md replacement by default", async () => {
   const template = await readFile(join(repoRoot, "config", "codex-config.toml"), "utf8");
   const home = await writeSyncFixture(template.replace('model_provider = "codex"', "model_provider = 'codex' # local style"));
   try {
     assert.match(await runCcsDirect(["config"], home), /everything is up to date/);
     await writeFile(join(home, ".codex", "AGENTS.md"), "# local rules\n", "utf8");
-    const { output } = await runCcsInteractive(["config"], home, [["Apply which changes?", KEYS.enter]]);
+    const { output } = await runCcsInteractive(["config"], home, [
+      ["Apply which changes?", KEYS.enter],
+      ["Apply changes?", "yes\n"],
+    ]);
     assert.match(output, /^AGENTS\.md\s+\S+\s+differs from template$/m);
-    assert.match(output, /◯ AGENTS\.md\s+replace\s+with the template; local edits are lost/);
-    assert.match(output, /no changes\./);
-    assert.equal(await readFile(join(home, ".codex", "AGENTS.md"), "utf8"), "# local rules\n");
+    assert.match(output, /◉ AGENTS\.md\s+replace\s+with the template; local edits are lost/);
+    assert.equal(await readFile(join(home, ".codex", "AGENTS.md"), "utf8"), await readFile(join(repoRoot, "config", "codex-agents.md"), "utf8"));
     assert.match(await readFile(join(home, ".codex", "config.toml"), "utf8"), /model_provider = 'codex' # local style/);
   } finally {
     await rm(home, { recursive: true, force: true });
