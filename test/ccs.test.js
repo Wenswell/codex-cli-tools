@@ -356,7 +356,6 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
       ["Profile name", `pool${KEYS.enter}`],
       ["baseURL", `${baseUrl}/${KEYS.enter}`],
       ["apiKey", `pool-token-123456${KEYS.enter}`],
-      ["Apply changes?", "yes\n"],
     ]);
     assert.deepEqual(requests, [{ url: "/v1/models", authorization: "Bearer pool-token-123456" }]);
     const profilesFile = join(home, ".config", "codex-tools", "profiles.json");
@@ -786,18 +785,16 @@ test("ccs add queries models only after saving and retains the profile on query 
     response.end();
   });
   const home = await writeProfiles({ profiles: {} });
-  const steps = (answer) => [
-    ["Add or edit which profile?", KEYS.enter],
-    ["Profile name", `local${KEYS.enter}`],
+  const steps = (lastKey) => [
     ["baseURL", `${baseUrl}${KEYS.enter}`],
     ["apiKey", `test-key${KEYS.enter}`],
-    ["Provider API", KEYS.enter],
-    ["Apply changes?", `${answer}\n`],
+    ["Provider API", lastKey],
   ];
   try {
-    await runCcsInteractive(["add"], home, steps("no"));
+    await assert.rejects(runCcsInteractive(["add", "local"], home, steps(KEYS.escape)), /prompt cancelled/);
     assert.equal(requests, 0);
-    await assert.rejects(runCcsInteractive(["add"], home, steps("yes")), /HTTP 503/);
+    assert.deepEqual(JSON.parse(await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8")).profiles, {});
+    await assert.rejects(runCcsInteractive(["add", "local"], home, steps(KEYS.enter)), /HTTP 503/);
     assert.equal(requests, 1);
     const data = JSON.parse(await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8"));
     assert.deepEqual(data.profiles.local, { baseURL: baseUrl, apiKey: "test-key" });
@@ -820,21 +817,29 @@ test("ccs add edits a chosen profile or creates a new one with masked keys", asy
   const profilesFile = join(home, ".config", "codex-tools", "profiles.json");
   try {
     await assert.rejects(() => runCcsDirect(["add"], home), /ccs add requires an interactive terminal/);
-    await assert.rejects(() => runCcsDirect(["add", "test001"], home), /usage: ccs add/);
+    await assert.rejects(() => runCcsDirect(["add", "test001", "extra"], home), /usage: ccs add/);
 
     const edited = await runCcsInteractive(["add"], home, [
       ["Add or edit which profile?", `${KEYS.down}${KEYS.enter}`],
       ["baseURL", KEYS.enter],
       ["apiKey", KEYS.enter],
       ["Provider API", `${KEYS.down}${KEYS.enter}`],
-      ["Apply changes?", "yes\n"],
     ]);
+    assert.doesNotMatch(edited.output, /Apply changes\?/);
     assert.equal(edited.output.includes("test001-key-123456"), false);
     assert.deepEqual(JSON.parse(await readFile(profilesFile, "utf8")).profiles.test001, {
       baseURL: "https://test001.example.test",
       apiKey: "test001-key-123456",
       routeConversion: { enabled: true },
     });
+
+    const named = await runCcsInteractive(["add", "test001"], home, [
+      ["baseURL", KEYS.enter],
+      ["apiKey", KEYS.enter],
+      ["Provider API", KEYS.enter],
+    ]);
+    assert.doesNotMatch(named.output, /Add or edit which profile|Profile name|Apply changes\?/);
+    assert.deepEqual(requests, []);
 
     const secret = "local-secret-abcdef";
     const created = await runCcsInteractive(["add"], home, [
@@ -844,8 +849,8 @@ test("ccs add edits a chosen profile or creates a new one with masked keys", asy
       ["baseURL", `${baseUrl}${KEYS.enter}`],
       ["apiKey", `${secret}${KEYS.enter}`],
       ["Provider API", KEYS.enter],
-      ["Apply changes?", "yes\n"],
     ]);
+    assert.doesNotMatch(created.output, /Apply changes\?/);
     assert.equal(created.output.includes(secret), false);
     assert.match(created.output, /gpt-local/);
     assert.deepEqual(requests, [{ url: "/v1/models", authorization: `Bearer ${secret}` }]);

@@ -52,7 +52,7 @@ ccs use
 ccs list | l
 ccs config
 ccs sync [user@host]
-ccs add
+ccs add [NAME]
 ccs remove
 ccs stats
 ```
@@ -161,10 +161,10 @@ Without a terminal, `ccs sync user@host` connects with `BatchMode=yes`, prints t
 Add or update a profile interactively:
 
 ```bash
-ccs add
+ccs add [NAME]
 ```
 
-`ccs add` lists existing profiles plus `+ new profile`. Editing a profile shows its current `baseURL` and masked `apiKey`; press Enter to keep a value. A new profile uses the active platform tab and asks for a name; an existing profile keeps its platform. The API key is masked while typing. A codex profile's last step chooses between a Responses provider and a Chat Completions-only provider. The first profile of a platform becomes that platform's current profile. The result is previewed with a masked key and written after exact `yes`. After a new profile is saved, `ccs add` automatically runs `models` for that profile. Model-query failures return an explicit error while keeping the saved profile. Editing a profile does not query models.
+`ccs add NAME` uses NAME directly: an existing name opens editing with its platform; a new name creates a Codex profile. Without NAME, `ccs add` lists existing profiles plus `+ new profile`. Editing a profile shows its current `baseURL` and masked `apiKey`; press Enter to keep a value. A new profile uses the active platform tab and asks for a name; an existing profile keeps its platform. The API key is masked while typing. A codex profile's last step chooses between a Responses provider and a Chat Completions-only provider. The first profile of a platform becomes that platform's current profile. The result is shown with a masked key and saved after the final field, for both creation and editing; no `yes` confirmation is required. Esc during input cancels without saving. After a new profile is saved, `ccs add` automatically runs `models` for that profile. Model-query failures return an explicit error while keeping the saved profile. Editing a profile does not query models.
 
 Remove a profile:
 

@@ -14,18 +14,22 @@ in the command-specific specifications.
   namespace footers list only immediate primary commands and end with `--help`.
 - Help prints one command per line with a short comment. Invalid arguments fail
   with a short explicit error.
-- File-changing commands print the complete preview, state that no changes are
+- Except for the low-risk flows below, file-changing commands print the complete preview, state that no changes are
   written without confirmation, and require typing exact `yes`. Do not add
   automatic-confirmation or separate dry-run flags.
 - Write operations that need a choice, a target picked from runtime data, or
   several related values use one interactive command: print the current state,
   collect every choice with `src/lib/prompt.ts` (arrow-key select, multi-select,
   and text input with current values as defaults), then preview once and ask for
-  exact `yes` once. Do not keep equivalent positional-argument forms. Without a
+  exact `yes` once when confirmation is required. An optional name may identify
+  the target directly, as in `ccs add [NAME]`. Without a
   terminal, these commands print their state and a short note, and write nothing.
 - Exception: a command whose only effect is selecting one value that the user
   can select back, such as `ccs use`, applies the selection on Enter without a
   separate `yes`. The selection list must show the current value.
+- Low-risk creation and editing, such as `ccs add`, save after the final field
+  without a separate `yes`. Keep cancellation available during input. Confirmation
+  remains appropriate for deletion, bulk replacement, and runtime disruption.
 - A no-argument status page in a terminal may highlight one letter per footer
   command and wait for one key that runs that command once; any other key
   exits. Only map commands that are read-only or start with a selection or

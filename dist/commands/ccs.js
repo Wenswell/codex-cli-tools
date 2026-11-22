@@ -633,13 +633,19 @@ function printWarnings(warnings) {
         console.log(`${textYellow("warning:")} ${warning}`);
     }
 }
-async function addProfile() {
+async function addProfile(requestedName) {
+    if (requestedName !== undefined && (!requestedName || /\s/.test(requestedName))) {
+        throw new Error("profile name must be nonempty and contain no spaces");
+    }
     if (!isInteractive()) {
         throw new Error("ccs add requires an interactive terminal");
     }
     const data = await readProfiles();
     const profiles = data.profiles ?? {};
-    const selection = await selectTabs("Add or edit which profile?", PLATFORMS.map((platform) => ({
+    const selection = requestedName !== undefined ? {
+        value: Object.hasOwn(profiles, requestedName) ? requestedName : null,
+        tab: Object.hasOwn(profiles, requestedName) ? PLATFORMS.indexOf(profilePlatform(profiles[requestedName])) : 0,
+    } : await selectTabs("Add or edit which profile?", PLATFORMS.map((platform) => ({
         label: colorPlatform(platform),
         choices: [
             { value: null, label: "+ new profile" },
@@ -647,7 +653,7 @@ async function addProfile() {
         ],
     })));
     const target = selection.value;
-    const name = target ?? await input("Profile name", {
+    const name = requestedName ?? target ?? await input("Profile name", {
         validate: (value) => !value ? "a name is required"
             : /\s/.test(value) ? "names cannot contain spaces"
                 : profiles[value] ? `profile ${value} exists; choose it from the list to edit` : null,
@@ -673,10 +679,6 @@ async function addProfile() {
     printKeyValue(existing ? "update:" : "add:", `${colorName(name)}  ${colorPlatform(platform)}  ${colorUrl(profile.baseURL)}  ${formatApiKey(profile.apiKey)}`, 11);
     if (platform === "codex")
         printKeyValue("conversion:", formatRouteConversion(profile), 11);
-    console.log(textDim("no changes are written unless you type yes at the prompt."));
-    if (!(await confirmApply())) {
-        return;
-    }
     const latest = await readProfiles();
     if (JSON.stringify(latest) !== JSON.stringify(data)) {
         throw new Error("profiles.json changed after preview; run ccs add again");
@@ -1118,7 +1120,7 @@ function usageLines() {
         "  ccs list | l                         # list profiles",
         "  ccs config                           # create or update profiles.json, config.toml, and AGENTS.md from the templates",
         "  ccs sync [user@host]                 # pull or push profiles.json with another device over ssh",
-        "  ccs add                              # choose a profile to edit or create, then enter its values",
+        "  ccs add [NAME]                       # create or edit a profile; save after entering its values",
         "  ccs remove                           # choose a profile to remove",
         "  ccs stats                            # summarize local command and prompt usage",
     ];
@@ -1221,8 +1223,8 @@ export async function runCcs(argv) {
         return;
     }
     if (command === "add") {
-        assertExactArgs(args, "add", 0);
-        await addProfile();
+        assertMaxArgs(args, "add [NAME]", 1);
+        await addProfile(args[0]);
         return;
     }
     if (command === "remove") {
