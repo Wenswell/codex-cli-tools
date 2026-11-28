@@ -45,7 +45,7 @@ Equivalent to:
 codex --search --dangerously-bypass-approvals-and-sandbox resume ARGS...
 ```
 
-All three wrappers can launch one local Codex process with a profile without changing the stored current profile:
+All three wrappers can launch one local Codex process with a profile from `profiles.codex` for that invocation.
 
 ```bash
 cx run test001

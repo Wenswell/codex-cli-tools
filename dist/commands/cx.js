@@ -82,7 +82,7 @@ export async function runCodexCommand(args, options = {}) {
     const launch = await resolveCodexProfileLaunch(name);
     printKeyValue("profile:", `${colorName(name)}  ${colorUrl(launch.profile.baseURL)}  ${textDim(maskSecret(launch.profile.apiKey))}`);
     printKeyValue("mode:", "temporary codex launch; config and profiles unchanged");
-    await recordProfileUsage(name, "launched_at").catch((error) => {
+    await recordProfileUsage("codex", name, "launched_at").catch((error) => {
         console.error(textDim(`profile usage not recorded: ${error instanceof Error ? error.message : String(error)}`));
     });
     runCodexSearch(args.slice(2), {

@@ -8,7 +8,7 @@ import { ensureDir, readTextIfExists, writeTextFile, writeTextFileAtomic } from 
 import { parseJsonObject, stringifyJson } from "../lib/json.js";
 import { codexAgentsPath, codexConfigPath, codexToolsConfigDir, profilesPath, } from "../lib/paths.js";
 import { colorPlatform, PLATFORM_LABELS, readPlatformConnection, writePlatformConnection } from "../lib/platforms.js";
-import { PLATFORMS, assertProfile, currentProfileName, parseProfiles, profilePlatform, profilesOf, readProfiles, writeProfiles, } from "../lib/profiles.js";
+import { PLATFORMS, assertProfile, currentProfileName, parseProfiles, profileFor, profilesOf, readProfiles, writeProfiles, } from "../lib/profiles.js";
 import { formatAgo, profileLastUsedMs, readProfileUsage, recordProfileUsage } from "../lib/profile-usage.js";
 import { formatShortcut, input, isInteractive, multiSelect, readShortcutKey, select, selectTabs } from "../lib/prompt.js";
 import { parseSyncTarget, readRemoteProfiles, readSyncHosts, recordSyncHost, syncTargetError, writeRemoteProfiles, } from "../lib/remote-sync.js";
@@ -27,7 +27,7 @@ const localProxyUrlPattern = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::
 async function readDefaultProfiles() {
     const path = fileURLToPath(new URL("../../config/ccs-profiles.json", import.meta.url));
     const content = await readFile(path, "utf-8");
-    return parseJsonObject(content);
+    return parseProfiles(content, "ccs-profiles.json");
 }
 async function readDefaultCodexConfig() {
     const path = fileURLToPath(new URL("../../config/codex-config.toml", import.meta.url));
@@ -86,10 +86,10 @@ function sameBaseUrl(left, right) {
 // A new profiles.json starts from the template. A direct Codex provider URL and key become a profile:
 // a template profile with the same URL and an empty key receives the key, otherwise `imported` is added.
 function planProfilesFromTemplate(template, codex) {
-    const profiles = { ...(template.profiles ?? {}) };
     if (!codex || !codex.baseURL || !codex.apiKey || localProxyUrlPattern.test(codex.baseURL)) {
-        return { profiles: { ...template, profiles }, imported: null };
+        return { profiles: template, imported: null };
     }
+    const profiles = { ...profilesOf(template, "codex") };
     const match = Object.entries(profiles).find(([, profile]) => (sameBaseUrl(profile.baseURL, codex.baseURL) && (!profile.apiKey || profile.apiKey === codex.apiKey)));
     let name = match?.[0];
     if (name) {
@@ -97,14 +97,18 @@ function planProfilesFromTemplate(template, codex) {
     }
     else {
         name = "imported";
-        for (let index = 1; profiles[name]; index += 1)
+        for (let index = 1; Object.hasOwn(profiles, name); index += 1)
             name = `imported-${index}`;
         profiles[name] = codex;
     }
-    return { profiles: { ...template, profiles, current: { ...template.current, codex: name } }, imported: name };
+    return { profiles: { ...template, profiles: { ...template.profiles, codex: profiles }, current: { ...template.current, codex: name } }, imported: name };
+}
+function profileEntries(file) {
+    return PLATFORMS.flatMap((platform) => Object.entries(profilesOf(file, platform))
+        .map(([name, profile]) => ({ platform, name, profile })));
 }
 function missingTemplateProfiles(existing, template) {
-    return Object.keys(template.profiles ?? {}).filter((name) => !existing.profiles?.[name]);
+    return profileEntries(template).filter(({ platform, name }) => !profileFor(existing, platform, name));
 }
 function missingConfigPaths(config, template) {
     return syncTomlTemplate(template, config, new Set()).updatedPaths;
@@ -131,11 +135,11 @@ function configChoices(files, templates, codex, proxyInstalled) {
         });
     }
     else {
-        for (const name of missingTemplateProfiles(parseProfiles(files.profiles), templates.profiles)) {
+        for (const { platform, name, profile } of missingTemplateProfiles(parseProfiles(files.profiles), templates.profiles)) {
             choices.push({
-                value: `profile:${name}`,
-                label: `profiles.json  add ${name}`,
-                hint: templates.profiles.profiles[name].baseURL,
+                value: `profile:${platform}:${name}`,
+                label: `profiles.json  add ${platform}/${name}`,
+                hint: profile.baseURL,
                 checked: false,
             });
         }
@@ -179,16 +183,20 @@ function planConfigWrites(selected, files, templates, codex) {
     }
     else if (files.profiles !== null) {
         const existing = parseProfiles(files.profiles);
-        const added = missingTemplateProfiles(existing, templates.profiles).filter((name) => selected.has(`profile:${name}`));
+        const added = missingTemplateProfiles(existing, templates.profiles)
+            .filter(({ platform, name }) => selected.has(`profile:${platform}:${name}`));
         if (added.length > 0) {
             const profiles = { ...existing.profiles };
-            for (const name of added)
-                profiles[name] = templates.profiles.profiles[name];
+            const current = { ...existing.current };
+            for (const { platform, name, profile } of added) {
+                profiles[platform] = { ...profiles[platform], [name]: profile };
+                current[platform] ||= name;
+            }
             writes.push({
                 label: "profiles.json",
                 path: profilesPath(),
                 current: files.profiles,
-                next: stringifyJson({ ...existing, profiles, current: existing.current ?? { codex: added[0] } }),
+                next: stringifyJson({ ...existing, profiles, current }),
             });
         }
     }
@@ -217,8 +225,8 @@ function printConfigStatus(files, templates) {
             return missing;
         const existing = parseProfiles(files.profiles);
         const absent = missingTemplateProfiles(existing, templates.profiles);
-        const count = `${Object.keys(existing.profiles ?? {}).length} profiles`;
-        return absent.length > 0 ? `${count} · ${textYellow(`template adds ${absent.join(", ")}`)}` : textDim(count);
+        const count = `${profileEntries(existing).length} profiles`;
+        return absent.length > 0 ? `${count} · ${textYellow(`template adds ${absent.map(({ platform, name }) => `${platform}/${name}`).join(", ")}`)}` : textDim(count);
     };
     const configState = () => {
         if (files.config === null)
@@ -301,14 +309,19 @@ async function runConfig(args) {
 }
 // `current` is per device: each device keeps its own active profile.
 function compareSyncedProfiles(local, remote) {
-    const localProfiles = local.profiles ?? {};
-    const remoteProfiles = remote.profiles ?? {};
+    const localProfiles = profileEntries(local);
+    const remoteProfiles = profileEntries(remote);
     const settingKeys = new Set([...Object.keys(local), ...Object.keys(remote)].filter((key) => key !== "profiles" && key !== "current"));
     const field = (file, key) => JSON.stringify(file[key] ?? null);
     return {
-        localOnly: Object.keys(localProfiles).filter((name) => !remoteProfiles[name]),
-        remoteOnly: Object.keys(remoteProfiles).filter((name) => !localProfiles[name]),
-        changed: Object.keys(localProfiles).filter((name) => (remoteProfiles[name] && JSON.stringify(localProfiles[name]) !== JSON.stringify(remoteProfiles[name]))),
+        localOnly: localProfiles.filter(({ platform, name }) => !profileFor(remote, platform, name))
+            .map(({ platform, name }) => `${platform}/${name}`),
+        remoteOnly: remoteProfiles.filter(({ platform, name }) => !profileFor(local, platform, name))
+            .map(({ platform, name }) => `${platform}/${name}`),
+        changed: localProfiles.filter(({ platform, name, profile }) => {
+            const other = profileFor(remote, platform, name);
+            return other && JSON.stringify(profile) !== JSON.stringify(other);
+        }).map(({ platform, name }) => `${platform}/${name}`),
         settings: [...settingKeys].filter((key) => field(local, key) !== field(remote, key)),
     };
 }
@@ -321,11 +334,11 @@ function planSyncedProfiles(source, target) {
     const current = {};
     for (const platform of PLATFORMS) {
         const kept = currentProfileName(target ?? {}, platform);
-        const name = kept && source.profiles?.[kept] ? kept : currentProfileName(source, platform);
+        const name = profileFor(source, platform, kept) ? kept : currentProfileName(source, platform);
         if (name)
             current[platform] = name;
     }
-    return { ...source, ...(Object.keys(current).length > 0 ? { current } : {}) };
+    return { ...source, current };
 }
 function formatCurrentMap(profiles) {
     const entries = PLATFORMS.flatMap((platform) => {
@@ -337,7 +350,7 @@ function formatCurrentMap(profiles) {
 function formatSyncSide(label, text, profiles, mtime) {
     if (text === null)
         return `${label}  ${textYellow("missing")}`;
-    const count = Object.keys(profiles?.profiles ?? {}).length;
+    const count = profileEntries(profiles ?? {}).length;
     const when = mtime ? `  ${textDim(`modified ${formatAgo(mtime.getTime())}`)}` : "";
     return `${label}  ${textDim(`${count} profiles`)}  current ${formatCurrentMap(profiles)}${when}`;
 }
@@ -411,7 +424,7 @@ async function runDeviceSync(args) {
     const localText = await readTextIfExists(profilesPath());
     const localMtime = localText === null ? undefined : (await stat(profilesPath())).mtime;
     const localProfiles = localText === null ? null : parseProfiles(localText);
-    const remoteProfiles = remote.text === null ? null : parseProfiles(remote.text, `remote profiles.json (${target.raw})`, true);
+    const remoteProfiles = remote.text === null ? null : parseProfiles(remote.text, `remote profiles.json (${target.raw})`);
     if (!localProfiles && !remoteProfiles) {
         throw new Error(`profiles.json is missing on both devices; run ccs config first`);
     }
@@ -445,12 +458,12 @@ async function runDeviceSync(args) {
         const before = currentProfileName(targetProfiles ?? {}, platform);
         const after = currentProfileName(next, platform);
         return Boolean(before) && (before !== after
-            || JSON.stringify(targetProfiles?.profiles?.[before]) !== JSON.stringify(next.profiles?.[after ?? ""]));
+            || JSON.stringify(profileFor(targetProfiles ?? {}, platform, before)) !== JSON.stringify(profileFor(next, platform, after)));
     });
     const dropped = affected.filter((platform) => currentProfileName(next, platform) !== currentProfileName(targetProfiles ?? {}, platform));
     // After a pull, local client files follow the current profile when its URL or key changed.
     const refresh = direction === "pull"
-        ? affected.filter((platform) => Boolean(next.profiles?.[currentProfileName(next, platform) ?? ""]?.apiKey))
+        ? affected.filter((platform) => Boolean(profileFor(next, platform, currentProfileName(next, platform))?.apiKey))
         : [];
     console.log(textBold(`ccs sync ${direction}`));
     printDiffBlock(preview);
@@ -476,7 +489,7 @@ async function runDeviceSync(args) {
         backup = await backupPreviewFiles([preview], stamp);
         await writeVerified(preview);
         for (const platform of refresh) {
-            await switchProfile(currentProfileName(next, platform));
+            await switchProfile(platform, currentProfileName(next, platform), next);
         }
     }
     else {
@@ -633,33 +646,42 @@ function printWarnings(warnings) {
         console.log(`${textYellow("warning:")} ${warning}`);
     }
 }
-async function addProfile(requestedName) {
+function profilePlatforms(profiles, name) {
+    return PLATFORMS.filter((platform) => profileFor(profiles, platform, name));
+}
+async function selectProfilePlatform(profiles, name, options = {}) {
+    const platforms = profilePlatforms(profiles, name);
+    if (platforms.length === 0)
+        throw new Error(`profile not found: ${name}`);
+    if (platforms.length === 1)
+        return platforms[0];
+    if (!isInteractive()) {
+        throw new Error(`profile ${name} exists on Codex and Claude; run in an interactive terminal to select its platform`);
+    }
+    return select("Profile platform", platforms.map((platform) => ({
+        value: platform,
+        label: colorPlatform(platform),
+        hint: currentProfileName(profiles, platform) === name ? "current" : undefined,
+        disabled: options.switching && !profileFor(profiles, platform, name)?.apiKey ? "missing apiKey" : undefined,
+    })));
+}
+async function addProfile(data, requestedName) {
     if (requestedName !== undefined && (!requestedName || /\s/.test(requestedName))) {
         throw new Error("profile name must be nonempty and contain no spaces");
     }
     if (!isInteractive()) {
         throw new Error("ccs add requires an interactive terminal");
     }
-    const data = await readProfiles();
-    const profiles = data.profiles ?? {};
-    const selection = requestedName !== undefined ? {
-        value: Object.hasOwn(profiles, requestedName) ? requestedName : null,
-        tab: Object.hasOwn(profiles, requestedName) ? PLATFORMS.indexOf(profilePlatform(profiles[requestedName])) : 0,
-    } : await selectTabs("Add or edit which profile?", PLATFORMS.map((platform) => ({
+    const matches = requestedName === undefined ? [] : profilePlatforms(data, requestedName);
+    const platform = await select("Profile platform", PLATFORMS.map((platform) => ({
+        value: platform,
         label: colorPlatform(platform),
-        choices: [
-            { value: null, label: "+ new profile" },
-            ...profilesOf(data, platform).map((name) => ({ value: name, label: name, hint: profiles[name].baseURL })),
-        ],
-    })));
-    const target = selection.value;
-    const name = requestedName ?? target ?? await input("Profile name", {
+    })), { default: matches.length === 1 ? matches[0] : "codex" });
+    const name = requestedName ?? await input("Profile name", {
         validate: (value) => !value ? "a name is required"
-            : /\s/.test(value) ? "names cannot contain spaces"
-                : profiles[value] ? `profile ${value} exists; choose it from the list to edit` : null,
+            : /\s/.test(value) ? "names cannot contain spaces" : null,
     });
-    const existing = target ? assertProfile(profiles[target], target) : undefined;
-    const platform = PLATFORMS[selection.tab];
+    const existing = profileFor(data, platform, name);
     const baseURL = await input("baseURL", {
         default: existing?.baseURL,
         validate: (value) => value ? null : "baseURL is required",
@@ -673,7 +695,7 @@ async function addProfile(requestedName) {
         { value: false, label: "Responses", hint: "send Codex Responses traffic unchanged" },
         { value: true, label: "Chat Completions only", hint: "convert Responses traffic to Chat Completions" },
     ], { default: existing?.routeConversion?.enabled ?? false });
-    const profile = { baseURL, apiKey, ...(platform === "codex" ? {} : { platform }) };
+    const profile = { baseURL, apiKey };
     if (conversion)
         profile.routeConversion = { enabled: true };
     printKeyValue(existing ? "update:" : "add:", `${colorName(name)}  ${colorPlatform(platform)}  ${colorUrl(profile.baseURL)}  ${formatApiKey(profile.apiKey)}`, 11);
@@ -685,23 +707,18 @@ async function addProfile(requestedName) {
     }
     // The first profile of a platform becomes its current profile.
     const current = currentProfileName(data, platform) ? data.current : { ...data.current, [platform]: name };
-    const saved = { ...data, profiles: { ...profiles, [name]: profile }, current };
-    await writeProfiles(saved);
+    await writeProfiles({
+        ...data,
+        profiles: { ...data.profiles, [platform]: { ...profilesOf(data, platform), [name]: profile } },
+        current,
+    });
     console.log(`profile saved: ${textGreen(name)}`);
-    if (!existing)
-        await printModels(saved, [name]);
+    await printProfileModels(name, profile, false);
 }
-function printProfile(name, profiles) {
-    const profile = profiles.profiles?.[name];
-    if (!profile) {
-        throw new Error(`profile not found: ${name}`);
-    }
-    printProfileDetails(name, assertProfile(profile, name));
-}
-function printProfileDetails(name, profile) {
+function printProfileDetails(platform, name, profile) {
     printProfileSummary("profile", name, profile);
-    printKeyValue("platform:", colorPlatform(profilePlatform(profile)));
-    if (profilePlatform(profile) === "codex")
+    printKeyValue("platform:", colorPlatform(platform));
+    if (platform === "codex")
         printKeyValue("conversion:", formatRouteConversion(profile));
 }
 async function resolveRunRoute(profileBaseUrl) {
@@ -744,36 +761,38 @@ function formatRouteConversion(profile) {
 }
 async function removeProfile() {
     const data = await readProfiles();
-    const names = Object.keys(data.profiles ?? {});
-    if (names.length === 0) {
+    if (profileEntries(data).length === 0) {
         console.log(textDim("no profiles to remove."));
         return;
     }
     if (!isInteractive()) {
         throw new Error("ccs remove requires an interactive terminal");
     }
-    const isCurrent = (item) => currentProfileName(data, profilePlatform(data.profiles[item])) === item;
-    const { value: name } = await selectTabs("Remove which profile?", PLATFORMS.map((platform) => ({
+    const { value: name, tab } = await selectTabs("Remove which profile?", PLATFORMS.map((platform) => ({
         label: colorPlatform(platform),
-        choices: profilesOf(data, platform).map((item) => ({
-            value: item,
-            label: item,
-            hint: `${colorPlatform(profilePlatform(data.profiles[item]))}  ${textDim(`${data.profiles[item].baseURL}${isCurrent(item) ? "  (current)" : ""}`)}`,
+        choices: Object.entries(profilesOf(data, platform)).map(([name, profile]) => ({
+            value: name,
+            label: name,
+            hint: `${colorPlatform(platform)}  ${textDim(`${profile.baseURL}${currentProfileName(data, platform) === name ? "  (current)" : ""}`)}`,
         })),
     })));
     if (name === null)
         return;
-    const platform = profilePlatform(data.profiles[name]);
-    const replacement = profilesOf(data, platform).find((item) => item !== name);
+    const platform = PLATFORMS[tab];
+    const profiles = { ...profilesOf(data, platform) };
+    const removed = profiles[name];
+    delete profiles[name];
+    const replacement = Object.keys(profiles)[0];
+    const isCurrent = currentProfileName(data, platform) === name;
     const current = { ...data.current };
-    if (isCurrent(name)) {
+    if (isCurrent) {
         if (replacement)
             current[platform] = replacement;
         else
             delete current[platform];
     }
-    printProfileSummary("remove", name, assertProfile(data.profiles[name], name));
-    if (isCurrent(name)) {
+    printProfileSummary("remove", name, removed);
+    if (isCurrent) {
         printKeyValue("current:", `${colorPlatform(platform)} ${textYellow(name)} -> ${replacement ? colorName(replacement) : textDim("none")}`);
     }
     console.log(textDim("no changes are written unless you type yes at the prompt."));
@@ -784,56 +803,47 @@ async function removeProfile() {
     if (JSON.stringify(latest) !== JSON.stringify(data)) {
         throw new Error("profiles.json changed after preview; run ccs remove again");
     }
-    const profiles = { ...data.profiles };
-    delete profiles[name];
-    await writeProfiles({ ...data, profiles, current });
+    await writeProfiles({ ...data, profiles: { ...data.profiles, [platform]: profiles }, current });
     console.log(`profile removed: ${textRed(name)}`);
 }
-async function switchProfile(name) {
-    const data = await readProfiles();
-    const profiles = data.profiles ?? {};
-    const profile = profiles[name];
+async function switchProfile(platform, name, data) {
+    const profile = profileFor(data, platform, name);
     if (!profile) {
         throw new Error(`profile not found: ${name}`);
     }
-    const normalized = assertProfile(profile, name);
-    if (!normalized.apiKey) {
+    if (!profile.apiKey) {
         throw new Error(`profile ${name} is missing apiKey`);
     }
-    const platform = profilePlatform(normalized);
     // With proxy mode every platform points at the proxy, which picks the profile per request.
-    await writePlatformConnection(platform, { baseURL: await resolveActiveBaseUrl(normalized.baseURL), apiKey: normalized.apiKey });
-    await writeProfiles({
-        ...data,
-        current: { ...data.current, [platform]: name },
-        profiles,
-    });
-    printProfileDetails(name, normalized);
-    return normalized;
+    await writePlatformConnection(platform, { baseURL: await resolveActiveBaseUrl(profile.baseURL), apiKey: profile.apiKey });
+    if (currentProfileName(data, platform) !== name) {
+        await writeProfiles({ ...data, current: { ...data.current, [platform]: name } });
+    }
+    printProfileDetails(platform, name, profile);
 }
 // With proxy mode the client must point at the proxy, which reads the profile itself.
-async function platformFilesMatch(profile) {
-    const active = await readPlatformConnection(profilePlatform(profile)).catch(() => null);
+async function platformFilesMatch(platform, profile) {
+    const active = await readPlatformConnection(platform).catch(() => null);
     if (!active || active.apiKey !== profile.apiKey)
         return false;
     const proxyBaseUrl = resolveProxySwitchBaseUrl(await readProxyState(proxyOptions().stateRoot));
     return sameBaseUrl(active.baseURL, proxyBaseUrl ?? profile.baseURL);
 }
-function isCurrentProfile(profiles, name) {
-    return currentProfileName(profiles, profilePlatform(profiles.profiles?.[name])) === name;
-}
-function profileUsageHint(profiles, name, entry, nowMs) {
+function profileUsageHint(profiles, platform, name, entry, nowMs) {
     const used = profileLastUsedMs(entry);
     const parts = [
-        ...(isCurrentProfile(profiles, name) ? ["current"] : []),
+        ...(currentProfileName(profiles, platform) === name ? ["current"] : []),
         used === null ? "never used" : `used ${formatAgo(used, nowMs)}`,
         ...(entry?.switched_at ? [`switched ${formatAgo(Date.parse(entry.switched_at), nowMs)}`] : []),
     ];
-    return `${colorPlatform(profilePlatform(profiles.profiles?.[name]))} ${textDim(`· ${parts.join(" · ")}`)}`;
+    return `${colorPlatform(platform)} ${textDim(`· ${parts.join(" · ")}`)}`;
 }
-async function useProfile(profiles) {
-    const names = Object.keys(profiles.profiles ?? {});
-    if (names.length === 0) {
+async function useProfile(profiles, requestedName) {
+    if (requestedName !== undefined) {
+        await applyProfileSelection(await selectProfilePlatform(profiles, requestedName, { switching: true }), requestedName);
+        return;
+    }
+    if (profileEntries(profiles).length === 0) {
         console.log(textDim("no profiles; run ccs add first."));
         return;
     }
@@ -842,45 +852,47 @@ async function useProfile(profiles) {
     if (!isInteractive()) {
         for (const platform of PLATFORMS) {
             console.log(colorPlatform(platform));
-            for (const name of profilesOf(profiles, platform)) {
-                console.log(`${isCurrentProfile(profiles, name) ? textGreen("*") : " "} ${colorName(name)}  ${profileUsageHint(profiles, name, usage[name], nowMs)}`);
+            for (const name of Object.keys(profilesOf(profiles, platform))) {
+                console.log(`${currentProfileName(profiles, platform) === name ? textGreen("*") : " "} ${colorName(name)}  ${profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs)}`);
             }
         }
         console.log(textDim("run in an interactive terminal to switch."));
         return;
     }
-    const lastActive = (name) => Math.max(profileLastUsedMs(usage[name]) ?? 0, usage[name]?.switched_at ? Date.parse(usage[name].switched_at) : 0);
-    const previous = names
-        .filter((name) => profilePlatform(profiles.profiles[name]) === "codex" && profiles.profiles[name].apiKey && !isCurrentProfile(profiles, name))
-        .sort((left, right) => lastActive(right) - lastActive(left))[0];
-    const { value: name } = await selectTabs("Switch to which profile?", PLATFORMS.map((platform) => ({
+    const lastActive = (name) => Math.max(profileLastUsedMs(usage.codex?.[name]) ?? 0, Date.parse(usage.codex?.[name]?.switched_at ?? "") || 0);
+    const previous = Object.entries(profilesOf(profiles, "codex"))
+        .filter(([name, profile]) => profile.apiKey && currentProfileName(profiles, "codex") !== name)
+        .map(([name]) => name).sort((left, right) => lastActive(right) - lastActive(left))[0];
+    const { value: name, tab } = await selectTabs("Switch to which profile?", PLATFORMS.map((platform) => ({
         label: colorPlatform(platform),
-        choices: profilesOf(profiles, platform).map((item) => ({
-            value: item,
-            label: item,
-            hint: profileUsageHint(profiles, item, usage[item], nowMs),
-            disabled: profiles.profiles[item].apiKey ? undefined : "missing apiKey",
+        choices: Object.entries(profilesOf(profiles, platform)).map(([name, profile]) => ({
+            value: name,
+            label: name,
+            hint: profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs),
+            disabled: profile.apiKey ? undefined : "missing apiKey",
         })),
     })), { default: previous });
-    if (name === null)
-        return;
-    const platform = profilePlatform(profiles.profiles[name]);
-    const label = PLATFORM_LABELS[platform];
-    if (isCurrentProfile(profiles, name)) {
+    if (name !== null)
+        await applyProfileSelection(PLATFORMS[tab], name);
+}
+async function applyProfileSelection(platform, name) {
+    const profiles = await readProfiles();
+    const previousName = currentProfileName(profiles, platform);
+    const profile = profileFor(profiles, platform, name);
+    if (previousName === name && profile?.apiKey) {
         // Selecting the current profile re-applies it when the client files no longer match it,
         // for example after `ccs sync` pulled a new key.
-        if (await platformFilesMatch(assertProfile(profiles.profiles[name], name))) {
+        if (await platformFilesMatch(platform, profile)) {
             console.log(textDim("no changes."));
         }
         else {
-            await switchProfile(name);
-            printKeyValue("current:", `${colorName(name)}  ${textDim(`${label} files re-applied`)}`);
+            await switchProfile(platform, name, profiles);
+            printKeyValue("current:", `${colorName(name)}  ${textDim(`${PLATFORM_LABELS[platform]} files re-applied`)}`);
         }
         return;
     }
-    const previousName = currentProfileName(profiles, platform);
-    await switchProfile(name);
-    await recordProfileUsage(name, "switched_at");
+    await switchProfile(platform, name, profiles);
+    await recordProfileUsage(platform, name, "switched_at");
     printKeyValue("current:", `${colorPlatform(platform)} ${previousName ? `${textYellow(previousName)} -> ` : ""}${colorName(name)}`);
 }
 // One line per platform that has profiles; Codex always shows.
@@ -889,15 +901,15 @@ async function printStatus() {
     const usage = await readProfileUsage();
     for (const platform of PLATFORMS) {
         const name = currentProfileName(profiles, platform);
-        if (platform !== "codex" && !name && profilesOf(profiles, platform).length === 0)
+        if (platform !== "codex" && !name && Object.keys(profilesOf(profiles, platform)).length === 0)
             continue;
-        const profile = name ? profiles.profiles?.[name] : undefined;
+        const profile = profileFor(profiles, platform, name);
         if (!name || !profile) {
             printKeyValue(colorPlatform(platform, ":"), textDim(name ? `${name} (missing)` : "none"), 11);
             continue;
         }
         const normalized = assertProfile(profile, name);
-        const switchedAt = usage[name]?.switched_at;
+        const switchedAt = usage[platform]?.[name]?.switched_at;
         printKeyValue(colorPlatform(platform, ":"), [
             colorName(name),
             colorUrl(normalized.baseURL),
@@ -910,16 +922,15 @@ async function printStatus() {
     printKeyValue("files:", colorPath(formatDisplayPath(profilesPath())), 11);
 }
 async function printProfileList(profiles) {
-    const entries = Object.entries(profiles.profiles ?? {});
     const usage = await readProfileUsage();
     const nowMs = Date.now();
     if (isInteractive()) {
         await selectTabs("Profiles", PLATFORMS.map((platform) => ({
             label: colorPlatform(platform),
-            choices: profilesOf(profiles, platform).map((name) => ({
+            choices: Object.entries(profilesOf(profiles, platform)).map(([name, profile]) => ({
                 value: name,
-                label: `${isCurrentProfile(profiles, name) ? "* " : "  "}${name}`,
-                hint: `${colorUrl(profiles.profiles[name].baseURL)}  ${formatApiKey(profiles.profiles[name].apiKey)}  ${platform === "codex" ? formatRouteConversion(profiles.profiles[name]) : textDim("-")}  ${profileUsageHint(profiles, name, usage[name], nowMs)}`,
+                label: `${currentProfileName(profiles, platform) === name ? "* " : "  "}${name}`,
+                hint: `${colorUrl(profile.baseURL)}  ${formatApiKey(profile.apiKey)}  ${platform === "codex" ? formatRouteConversion(profile) : textDim("-")}  ${profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs)}`,
             })),
         })), { browse: true });
         return;
@@ -936,16 +947,17 @@ async function printProfileList(profiles) {
     ];
     for (const platform of PLATFORMS) {
         console.log(colorPlatform(platform));
-        printTable(columns, entries.filter(([, profile]) => profilePlatform(profile) === platform).map(([name, profile]) => {
-            const switchedAt = usage[name]?.switched_at;
+        printTable(columns, Object.entries(profilesOf(profiles, platform)).map(([name, profile]) => {
+            const entry = usage[platform]?.[name];
+            const switchedAt = entry?.switched_at;
             return {
-                marker: isCurrentProfile(profiles, name) ? textGreen("*") : "",
+                marker: currentProfileName(profiles, platform) === name ? textGreen("*") : "",
                 name: colorName(name),
-                platform: colorPlatform(profilePlatform(profile)),
+                platform: colorPlatform(platform),
                 url: colorUrl(profile.baseURL),
                 key: profile.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
                 conversion: platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
-                used: textDim(`used ${formatAgo(profileLastUsedMs(usage[name]), nowMs)}`),
+                used: textDim(`used ${formatAgo(profileLastUsedMs(entry), nowMs)}`),
                 switched: textDim(`switched ${formatAgo(switchedAt ? Date.parse(switchedAt) : null, nowMs)}`),
             };
         }));
@@ -1064,13 +1076,19 @@ async function printModels(profiles, args) {
         return;
     }
     const options = parseModelsArgs(args);
-    const name = options.profile ?? currentProfileName(profiles, "codex") ?? "test001";
-    const profile = profiles.profiles?.[name];
+    const platform = options.profile === undefined ? "codex" : await selectProfilePlatform(profiles, options.profile);
+    const name = options.profile ?? currentProfileName(profiles, platform);
+    if (!name)
+        throw new Error("profiles.current.codex was not found");
+    const profile = profileFor(profiles, platform, name);
     if (!profile) {
         throw new Error(`profile not found: ${name}`);
     }
-    const { url, models } = await fetchModels(name, assertProfile(profile, name));
-    if (options.json) {
+    await printProfileModels(name, profile, options.json);
+}
+async function printProfileModels(name, profile, json) {
+    const { url, models } = await fetchModels(name, profile);
+    if (json) {
         console.log(stringifyJson({
             version: 1,
             profile: name,
@@ -1116,7 +1134,7 @@ function usageLines() {
         "  ccs models [PROFILE] [--json]        # list models from the profile v1/models endpoint",
         "  ccs proxy [--history N]              # show proxy status",
         "  ccs proxy [watch|reroute|cancel|capture|search|compact|config|install|restart|restore|serve] # manage proxy state and runtime",
-        "  ccs use                              # choose the current profile; shows last use and switch times",
+        "  ccs use [NAME]                       # switch to a profile",
         "  ccs list | l                         # list profiles",
         "  ccs config                           # create or update profiles.json, config.toml, and AGENTS.md from the templates",
         "  ccs sync [user@host]                 # pull or push profiles.json with another device over ssh",
@@ -1224,7 +1242,7 @@ export async function runCcs(argv) {
     }
     if (command === "add") {
         assertMaxArgs(args, "add [NAME]", 1);
-        await addProfile(args[0]);
+        await addProfile(profiles, args[0]);
         return;
     }
     if (command === "remove") {
@@ -1233,13 +1251,14 @@ export async function runCcs(argv) {
         return;
     }
     if (command === "use") {
-        assertExactArgs(args, "use", 0);
-        await useProfile(profiles);
+        assertMaxArgs(args, "use [NAME]", 1);
+        await useProfile(profiles, args[0]);
         return;
     }
-    if (profiles.profiles?.[command]) {
+    if (profilePlatforms(profiles, command).length > 0) {
         assertExactArgs(args, command, 0);
-        printProfile(command, profiles);
+        const platform = await selectProfilePlatform(profiles, command);
+        printProfileDetails(platform, command, profileFor(profiles, platform, command));
         return;
     }
     console.error(`${textRed("unknown command:")} ${basename(command)}`);

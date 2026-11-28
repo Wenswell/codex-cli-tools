@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { readTextIfExists } from "./fs.js";
 import { codexToolsCacheDir } from "./paths.js";
+import { PLATFORMS } from "./profiles.js";
 import { writeJsonStateAtomic } from "./runtime-log.js";
 const PROFILE_USAGE_EVENTS = ["switched_at", "launched_at", "requested_at"];
 export function profileUsagePath() {
@@ -13,15 +14,18 @@ export async function readProfileUsage() {
         return {};
     try {
         const parsed = JSON.parse(text);
-        if (parsed.version !== 1 || !parsed.profiles || typeof parsed.profiles !== "object")
+        if (parsed.version !== 2 || !parsed.profiles || typeof parsed.profiles !== "object")
             return {};
         const profiles = {};
-        for (const [name, entry] of Object.entries(parsed.profiles)) {
-            if (!entry || typeof entry !== "object")
+        for (const platform of PLATFORMS) {
+            const entries = parsed.profiles[platform];
+            if (!entries || typeof entries !== "object" || Array.isArray(entries))
                 continue;
-            profiles[name] = Object.fromEntries(PROFILE_USAGE_EVENTS
-                .filter((event) => typeof entry[event] === "string" && Number.isFinite(Date.parse(entry[event])))
-                .map((event) => [event, entry[event]]));
+            profiles[platform] = Object.fromEntries(Object.entries(entries)
+                .filter(([, entry]) => entry && typeof entry === "object")
+                .map(([name, entry]) => [name, Object.fromEntries(PROFILE_USAGE_EVENTS
+                    .filter((event) => typeof entry[event] === "string" && Number.isFinite(Date.parse(entry[event])))
+                    .map((event) => [event, entry[event]]))]));
         }
         return profiles;
     }
@@ -29,10 +33,11 @@ export async function readProfileUsage() {
         return {};
     }
 }
-export async function recordProfileUsage(name, event, at = new Date()) {
+export async function recordProfileUsage(platform, name, event, at = new Date()) {
     const profiles = await readProfileUsage();
-    profiles[name] = { ...profiles[name], [event]: at.toISOString() };
-    await writeJsonStateAtomic(profileUsagePath(), { version: 1, profiles });
+    const entries = profiles[platform];
+    profiles[platform] = { ...entries, [name]: { ...entries?.[name], [event]: at.toISOString() } };
+    await writeJsonStateAtomic(profileUsagePath(), { version: 2, profiles });
 }
 export function profileLastUsedMs(entry) {
     const times = [entry?.launched_at, entry?.requested_at]

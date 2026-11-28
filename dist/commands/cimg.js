@@ -7,7 +7,7 @@ import { ensureDir } from "../lib/fs.js";
 import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl, printKeyValue } from "../lib/output.js";
 import { codexToolsCacheDir, formatHomePath, homeDir, profilesPath } from "../lib/paths.js";
-import { assertProfile, currentProfileName, readProfiles, writeProfiles } from "../lib/profiles.js";
+import { assertProfile, currentProfileName, profileFor, profilesOf, readProfiles, writeProfiles } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { textDim, textGreen, textRed, textYellow } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -562,7 +562,7 @@ function resolveActiveProfile(profiles, explicitName) {
     if (!name) {
         throw new Error("profiles.json has no current profile");
     }
-    const profile = assertProfile(profiles.profiles?.[name], name);
+    const profile = assertProfile(profileFor(profiles, "codex", name), name);
     if (!profile.baseURL.trim()) {
         throw new Error(`profile ${name} has no baseURL`);
     }
@@ -582,7 +582,7 @@ function printStatus(profiles) {
         }
     })();
     const name = active?.name ?? currentProfileName(profiles, "codex") ?? "-";
-    const candidate = name === "-" ? undefined : profiles.profiles?.[name];
+    const candidate = profileFor(profiles, "codex", name);
     const baseURL = candidate && typeof candidate.baseURL === "string" && candidate.baseURL.trim() ? candidate.baseURL : "-";
     const apiKey = candidate && typeof candidate.apiKey === "string" && candidate.apiKey.trim() ? textGreen("set") : textRed("missing");
     const profileDisplay = profiles.cimg?.profile ? `${name} (cimg default)` : name;
@@ -686,7 +686,7 @@ async function askOptional(input, label, current) {
 }
 export async function runCimgConfig(profilesData, promptImpl = createPrompt, writeProfilesImpl = writeProfiles) {
     const data = profilesData ?? await readProfiles();
-    const availableProfiles = Object.keys(data.profiles ?? {});
+    const availableProfiles = Object.keys(profilesOf(data, "codex"));
     const currentConfig = data.cimg ?? {};
     const effectiveDefaults = resolveCimgDefaults(data);
     console.log("Configure cimg default settings (press Enter to keep current value):\n");
@@ -703,7 +703,7 @@ export async function runCimgConfig(profilesData, promptImpl = createPrompt, wri
     try {
         const rawProfile = await askOptional(prompt, "1. default profile (leave empty or '-' to follow current ccs profile)", currentConfig.profile ?? "-");
         if (rawProfile && rawProfile !== "-") {
-            if (!data.profiles?.[rawProfile]) {
+            if (!profileFor(data, "codex", rawProfile)) {
                 throw new Error(`profile not found: ${rawProfile}; available: ${availableProfiles.join(", ")}`);
             }
             nextProfile = rawProfile;

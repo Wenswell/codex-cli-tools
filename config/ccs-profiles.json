@@ -1,17 +1,19 @@
 {
   "profiles": {
-    "test001": {
-      "baseURL": "https://ai.example.com",
-      "apiKey": "",
-      "routeConversion": {
-        "enabled": false
-      }
-    },
-    "test002": {
-      "baseURL": "https://codex.example.com",
-      "apiKey": "",
-      "routeConversion": {
-        "enabled": false
+    "codex": {
+      "test001": {
+        "baseURL": "https://ai.example.com",
+        "apiKey": "",
+        "routeConversion": {
+          "enabled": false
+        }
+      },
+      "test002": {
+        "baseURL": "https://codex.example.com",
+        "apiKey": "",
+        "routeConversion": {
+          "enabled": false
+        }
       }
     }
   },

@@ -22,8 +22,8 @@ test("ccs help lists the current proxy command surface", async () => {
 
 test("ccs status keys run one highlighted command and other keys exit", async () => {
   const home = await writeProfiles({
-    profiles: { test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" } },
-    current: "test001",
+    profiles: { codex: { test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" } } },
+    current: { codex: "test001" },
   });
   try {
     const packageJson = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
@@ -57,10 +57,12 @@ test("ccs status keys run one highlighted command and other keys exit", async ()
 test("ccs exposes route conversion in current, list, and profile views", async () => {
   const home = await writeProfiles({
     profiles: {
-      test001: { baseURL: "https://test001.example.test", apiKey: "test001-key", routeConversion: { enabled: true } },
-      direct: { baseURL: "https://direct.example.test", apiKey: "direct-key" },
+      codex: {
+        test001: { baseURL: "https://test001.example.test", apiKey: "test001-key", routeConversion: { enabled: true } },
+        direct: { baseURL: "https://direct.example.test", apiKey: "direct-key" },
+      },
     },
-    current: "test001",
+    current: { codex: "test001" },
   });
   const env = { XDG_CACHE_HOME: join(home, ".cache") };
   try {
@@ -106,8 +108,8 @@ test("ccs config creates missing files and imports the current Codex provider", 
     const profilesPath = join(home, ".config", "codex-tools", "profiles.json");
     const profiles = JSON.parse(await readFile(profilesPath, "utf8"));
     assert.deepEqual(profiles.current, { codex: "imported" });
-    assert.deepEqual(profiles.profiles.imported, { baseURL: "https://own.example.test/v1", apiKey: "own-key-1234567890" });
-    assert.ok(profiles.profiles.test001 && profiles.profiles.test002 && profiles.top);
+    assert.deepEqual(profiles.profiles.codex.imported, { baseURL: "https://own.example.test/v1", apiKey: "own-key-1234567890" });
+    assert.ok(profiles.profiles.codex.test001 && profiles.profiles.codex.test002 && profiles.top);
     assert.equal((await stat(profilesPath)).mode & 0o777, 0o600);
     assert.equal(await readFile(join(home, ".codex", "AGENTS.md"), "utf8"), await readFile(join(repoRoot, "config", "codex-agents.md"), "utf8"));
     assert.match(await readFile(join(home, ".codex", "config.toml"), "utf8"), /personality = "pragmatic"/);
@@ -141,10 +143,12 @@ test("ccs models reads the selected profile v1/models endpoint", async () => {
   });
   const home = await writeProfiles({
     profiles: {
-      test001: { baseURL: "https://test001.example.test", apiKey: "test001-key" },
-      test002: { baseURL: `${baseUrl}/api/v1`, apiKey: "test002-key" },
+      codex: {
+        test001: { baseURL: "https://test001.example.test", apiKey: "test001-key" },
+        test002: { baseURL: `${baseUrl}/api/v1`, apiKey: "test002-key" },
+      },
     },
-    current: "test002",
+    current: { codex: "test002" },
   });
   try {
     const output = await runCcsDirect(["models"], home);
@@ -173,10 +177,12 @@ test("ccs models builds the default v1 endpoint and prints JSON", async () => {
   });
   const home = await writeProfiles({
     profiles: {
-      test001: { baseURL: "https://test001.example.test", apiKey: "test001-key" },
-      test002: { baseURL: baseUrl, apiKey: "test002-key" },
+      codex: {
+        test001: { baseURL: "https://test001.example.test", apiKey: "test001-key" },
+        test002: { baseURL: baseUrl, apiKey: "test002-key" },
+      },
     },
-    current: "test001",
+    current: { codex: "test001" },
   });
   try {
     const output = await runCcsDirect(["models", "test002", "--json"], home);
@@ -205,12 +211,14 @@ test("ccs models fails with explicit errors instead of partial output", async ()
   });
   const home = await writeProfiles({
     profiles: {
-      test001: { baseURL: "https://test001.example.test", apiKey: "" },
-      down: { baseURL: `${baseUrl}/v1`, apiKey: "down-key" },
-      bad: { baseURL: `${baseUrl}/bad`, apiKey: "bad-key" },
-      broken: { baseURL: "not a url", apiKey: "broken-key" },
+      codex: {
+        test001: { baseURL: "https://test001.example.test", apiKey: "" },
+        down: { baseURL: `${baseUrl}/v1`, apiKey: "down-key" },
+        bad: { baseURL: `${baseUrl}/bad`, apiKey: "bad-key" },
+        broken: { baseURL: "not a url", apiKey: "broken-key" },
+      },
     },
-    current: "down",
+    current: { codex: "down" },
   });
   try {
     await assert.rejects(runCcsDirect(["models", "test001"], home), /profile test001 has no apiKey/);
@@ -227,8 +235,8 @@ test("ccs models fails with explicit errors instead of partial output", async ()
 
 test("ccs models help documents the local surface", async () => {
   const home = await writeProfiles({
-    profiles: { test001: { baseURL: "https://example.invalid", apiKey: "" } },
-    current: "test001",
+    profiles: { codex: { test001: { baseURL: "https://example.invalid", apiKey: "" } } },
+    current: { codex: "test001" },
   });
   try {
     const output = await runCcsDirect(["models", "--help"], home);
@@ -268,10 +276,12 @@ test("Codex wrapper help documents profile launches", async () => {
 test("Codex wrappers launch with a selected profile through an installed proxy", async () => {
   const home = await writeProfiles({
     profiles: {
-      test001: { baseURL: "https://test001.example.com", apiKey: "test001-key" },
-      test002: { baseURL: "https://test002.example.com", apiKey: "test002-key" },
+      codex: {
+        test001: { baseURL: "https://test001.example.com", apiKey: "test001-key" },
+        test002: { baseURL: "https://test002.example.com", apiKey: "test002-key" },
+      },
     },
-    current: "test002",
+    current: { codex: "test002" },
   });
   const stateRoot = join(home, ".cache", "codex-tools", "proxy");
   const proxyPort = await reservePort();
@@ -334,8 +344,16 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
     response.end(JSON.stringify({ data: [{ id: "claude-sonnet", owned_by: "anthropic" }] }));
   });
   const home = await writeProfiles({
-    profiles: { test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" } },
-    current: "test001",
+    profiles: {
+      codex: {
+        test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" },
+        pool: { baseURL: baseUrl, apiKey: "codex-token-123456" },
+      },
+      claude: {
+        old: { baseURL: "https://old.example.test", apiKey: "old-token" },
+      },
+    },
+    current: { codex: "test001", claude: "old" },
   });
   const settingsPath = join(home, ".claude", "settings.json");
   const codexConfig = 'model_provider = "codex"\n\n[model_providers.codex]\nbase_url = "https://test001.example.test"\n';
@@ -352,7 +370,7 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
     await chmod(settingsPath, 0o664);
 
     await runCcsInteractive(["add"], home, [
-      ["Add or edit which profile?", `${KEYS.right}${KEYS.enter}`],
+      ["Profile platform", `${KEYS.down}${KEYS.enter}`],
       ["Profile name", `pool${KEYS.enter}`],
       ["baseURL", `${baseUrl}/${KEYS.enter}`],
       ["apiKey", `pool-token-123456${KEYS.enter}`],
@@ -360,17 +378,16 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
     assert.deepEqual(requests, [{ url: "/v1/models", authorization: "Bearer pool-token-123456" }]);
     const profilesFile = join(home, ".config", "codex-tools", "profiles.json");
     const profiles = JSON.parse(await readFile(profilesFile, "utf8"));
-    assert.deepEqual(profiles.profiles.pool, { baseURL: `${baseUrl}/`, apiKey: "pool-token-123456", platform: "claude" });
-    assert.deepEqual(profiles.current, { codex: "test001", claude: "pool" });
+    assert.deepEqual(profiles.profiles.claude.pool, { baseURL: `${baseUrl}/`, apiKey: "pool-token-123456" });
+    assert.deepEqual(profiles.current, { codex: "test001", claude: "old" });
 
+    await assert.rejects(runCcsDirect(["use", "pool"], home), /exists on Codex and Claude/);
+    const { output } = await runCcsInteractive(["use", "pool"], home, [["Profile platform", `${KEYS.down}${KEYS.enter}`]]);
+    assert.match(output, /current:\s+CLAUDE old -> pool/);
+    assert.deepEqual(JSON.parse(await readFile(profilesFile, "utf8")).current, { codex: "test001", claude: "pool" });
     const status = await runCcsDirect([], home);
     assert.match(status, /^CODEX:\s+test001\s+https:\/\/test001\.example\.test/m);
     assert.match(status, /^CLAUDE:\s+pool\s+http:\/\/127\.0\.0\.1/m);
-
-    // pool is current but settings.json still points elsewhere, so selecting it re-applies it.
-    const { output } = await runCcsInteractive(["use"], home, [["Switch to which profile?", `${KEYS.right}${KEYS.enter}`]]);
-    assert.match(output, /pool\s+CLAUDE · current/);
-    assert.match(output, /current:\s+pool\s+Claude Code files re-applied/);
     const written = JSON.parse(await readFile(settingsPath, "utf8"));
     assert.deepEqual(written, {
       ...settings,
@@ -380,7 +397,7 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
     assert.equal(await readFile(join(home, ".codex", "config.toml"), "utf8"), codexConfig);
     await assert.rejects(access(join(home, ".codex", "auth.json")));
 
-    const again = await runCcsInteractive(["use"], home, [["Switch to which profile?", `${KEYS.right}${KEYS.enter}`]]);
+    const again = await runCcsInteractive(["use", "pool"], home, [["Profile platform", `${KEYS.down}${KEYS.enter}`]]);
     assert.match(again.output, /no changes\./);
 
     // Installing the proxy later: selecting the current profile now points Claude Code at the proxy.
@@ -388,20 +405,25 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
     const proxyPort = await reservePort();
     await writeProxyStateForRunTest(home, stateRoot, proxyPort);
     try {
-      const proxied = await runCcsInteractive(["use"], home, [["Switch to which profile?", `${KEYS.right}${KEYS.enter}`]], {
+      const proxied = await runCcsInteractive(["use", "pool"], home, [["Profile platform", `${KEYS.down}${KEYS.enter}`]], {
         CCS_PROXY_STATE_ROOT: stateRoot,
         CCS_PROXY_LISTEN_PORT: String(proxyPort),
       });
       assert.match(proxied.output, /Claude Code files re-applied/);
       assert.equal(JSON.parse(await readFile(settingsPath, "utf8")).env.ANTHROPIC_BASE_URL, `http://127.0.0.1:${proxyPort}`);
+      for (const path of ["/v1/models", "/v1/messages/count_tokens"]) {
+        const response = await fetch(`http://127.0.0.1:${proxyPort}${path}`, { headers: { "x-ccs-profile": "pool" } });
+        assert.equal(response.status, 200);
+        await response.text();
+      }
+      assert.deepEqual(requests.slice(-2), [
+        { url: "/v1/models", authorization: "Bearer codex-token-123456" },
+        { url: "/v1/messages/count_tokens", authorization: "Bearer pool-token-123456" },
+      ]);
     } finally {
       await shutdownProxyRuntime({ codexConfigPath: join(home, ".codex", "config.toml"), listenHost: "127.0.0.1", listenPort: proxyPort, stateRoot }).catch(() => null);
     }
 
-    await assert.rejects(
-      () => runCcs(["dist/bin/cx.js", "run", "pool"], home, { XDG_CACHE_HOME: join(home, ".cache") }),
-      /profile pool is a claude profile; Codex needs a codex profile/,
-    );
   } finally {
     await closeServer(server);
     await rm(home, { recursive: true, force: true });
@@ -410,8 +432,8 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
 
 test("Codex profile launch uses the direct URL and rejects unknown profiles", async () => {
   const home = await writeProfiles({
-    profiles: { test001: { baseURL: "https://test001.example.com", apiKey: "test001-key" } },
-    current: "test001",
+    profiles: { codex: { test001: { baseURL: "https://test001.example.com", apiKey: "test001-key" } } },
+    current: { codex: "test001" },
   });
   const capturePath = join(home, "codex-direct-profile-run.json");
   const binDir = await createFakeCodex(`
@@ -429,7 +451,7 @@ test("Codex profile launch uses the direct URL and rejects unknown profiles", as
 
     await runCcs(["dist/bin/cx.js", "run", "test001", "hello"], home, env);
     const usage = JSON.parse(await readFile(join(home, ".cache", "codex-tools", "profile-usage.json"), "utf8"));
-    assert.ok(Number.isFinite(Date.parse(usage.profiles.test001.launched_at)));
+    assert.ok(Number.isFinite(Date.parse(usage.profiles.codex.test001.launched_at)));
     const captured = JSON.parse(await readFile(capturePath, "utf8"));
     assert.equal(captured.apiKey, "test001-key");
     assert.deepEqual(captured.args, [
@@ -465,7 +487,7 @@ test("ccs config selects config updates by default and replaces only selected va
   const additive = await writeSyncFixture(fixture);
   try {
     const profilesPath = join(additive, ".config", "codex-tools", "profiles.json");
-    const localProfiles = JSON.stringify({ profiles: { own: { baseURL: "https://own.example", apiKey: "" } }, current: { codex: "own" } });
+    const localProfiles = JSON.stringify({ profiles: { claude: { test001: { baseURL: "https://own.example", apiKey: "" } } }, current: { claude: "test001" } });
     await writeFile(profilesPath, localProfiles, "utf8");
     const { output } = await runCcsInteractive(["config"], additive, [
       ["Apply which changes?", KEYS.enter],
@@ -480,6 +502,15 @@ test("ccs config selects config updates by default and replaces only selected va
     assert.equal(readTopLevelTomlString(config, "model"), templateModel);
     assert.match(config, /goals = true/);
     assert.equal(await readFile(profilesPath, "utf8"), localProfiles);
+    await runCcsInteractive(["config"], additive, [
+      ["Apply which changes?", `${KEYS.space}${KEYS.enter}`],
+      ["Apply changes?", "yes\n"],
+    ]);
+    const supplied = JSON.parse(await readFile(join(repoRoot, "config", "ccs-profiles.json"), "utf8"));
+    const updated = JSON.parse(await readFile(profilesPath, "utf8"));
+    assert.deepEqual(updated.profiles.codex.test001, supplied.profiles.codex.test001);
+    assert.deepEqual(updated.profiles.claude, JSON.parse(localProfiles).profiles.claude);
+    assert.deepEqual(updated.current, { codex: "test001", claude: "test001" });
     assert.match(config, /local_only = true/);
     assert.match(config, /personality = "pragmatic"/);
   } finally {
@@ -545,10 +576,15 @@ test("ccs config compares TOML values semantically and selects AGENTS.md replace
 test("ccs sync pushes and pulls profiles.json over ssh and keeps each device's current", async () => {
   const local = await writeProfiles({
     profiles: {
-      a: { baseURL: "https://a.example.test", apiKey: "a-key-1234567890" },
-      b: { baseURL: "https://b.example.test", apiKey: "b-key-1234567890" },
+      codex: {
+        a: { baseURL: "https://a.example.test", apiKey: "a-key-1234567890" },
+        b: { baseURL: "https://b.example.test", apiKey: "b-key-1234567890" },
+      },
+      claude: {
+        a: { baseURL: "https://claude.example.test", apiKey: "claude-a" },
+      },
     },
-    current: "a",
+    current: { codex: "a", claude: "a" },
   });
   const remote = await mkdtemp(join(tmpdir(), "ccs-sync-remote-"));
   const { binDir, logPath } = await createFakeSsh();
@@ -572,7 +608,7 @@ test("ccs sync pushes and pulls profiles.json over ssh and keeps each device's c
     assert.match(pushed.output, /✔ Direction · push/);
     assert.match(pushed.output, /^pushed: me@box:2222$/m);
     assert.doesNotMatch(pushed.output, /a-key-1234567890/);
-    assert.deepEqual(JSON.parse(await readFile(remoteProfiles, "utf8")), { ...JSON.parse(await readFile(localProfiles, "utf8")), current: { codex: "a" } });
+    assert.deepEqual(JSON.parse(await readFile(remoteProfiles, "utf8")), JSON.parse(await readFile(localProfiles, "utf8")));
     assert.equal((await stat(remoteProfiles)).mode & 0o777, 0o600);
     const calls = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
     assert.ok(calls.every((args) => args.includes("-p") && args.includes("2222") && args.includes("me@box")));
@@ -580,15 +616,18 @@ test("ccs sync pushes and pulls profiles.json over ssh and keeps each device's c
 
     const remoteData = JSON.parse(await readFile(remoteProfiles, "utf8"));
     remoteData.current = { codex: "b" };
-    remoteData.profiles.a.apiKey = "a-key-rotated-0987654321";
-    remoteData.profiles.c = { baseURL: "https://c.example.test", apiKey: "c-key-1234567890" };
+    remoteData.profiles.codex.a.apiKey = "a-key-rotated-0987654321";
+    remoteData.profiles.codex.c = { baseURL: "https://c.example.test", apiKey: "c-key-1234567890" };
+    remoteData.profiles.claude = { c: { baseURL: "https://claude.example.test", apiKey: "claude-c" } };
+    remoteData.current.claude = "c";
     await writeFile(remoteProfiles, JSON.stringify(remoteData, null, 2), "utf8");
     const hourAgo = new Date(Date.now() - 3_600_000);
     await utimes(localProfiles, hourAgo, hourAgo);
 
     const unattended = await runCcsDirect(["sync", "me@box:2222"], local, env);
-    assert.match(unattended, /remote only:\s+c/);
-    assert.match(unattended, /differ:\s+a/);
+    assert.match(unattended, /local only:\s+claude\/a/);
+    assert.match(unattended, /remote only:\s+codex\/c, claude\/c/);
+    assert.match(unattended, /differ:\s+codex\/a/);
     assert.match(unattended, /run in an interactive terminal to pull or push/);
 
     const pulled = await runCcsInteractive(["sync"], local, [
@@ -601,10 +640,10 @@ test("ccs sync pushes and pulls profiles.json over ssh and keeps each device's c
     assert.match(pulled.output, /Codex settings will switch to a as ccs use does/);
     assert.match(pulled.output, /^backup: ~\/\.config\/codex-tools\/backups\/ccs-/m);
     const pulledData = JSON.parse(await readFile(localProfiles, "utf8"));
-    assert.deepEqual(pulledData.current, { codex: "a" });
-    assert.equal(pulledData.profiles.c.baseURL, "https://c.example.test");
+    assert.deepEqual(pulledData.current, { codex: "a", claude: "c" });
+    assert.equal(pulledData.profiles.codex.c.baseURL, "https://c.example.test");
     assert.equal(JSON.parse(await readFile(join(local, ".codex", "auth.json"), "utf8")).OPENAI_API_KEY, "a-key-rotated-0987654321");
-    assert.deepEqual(JSON.parse(await readFile(remoteProfiles, "utf8")).current, { codex: "b" });
+    assert.deepEqual(JSON.parse(await readFile(remoteProfiles, "utf8")).current, { codex: "b", claude: "c" });
 
     const inSync = await runCcsDirect(["sync", "me@box:2222"], local, env);
     assert.match(inSync, /in sync\./);
@@ -620,24 +659,24 @@ test("ccs sync pushes and pulls profiles.json over ssh and keeps each device's c
 });
 
 test("ccs sync refuses to push over a remote file that changed after the preview", async () => {
-  const local = await writeProfiles({ profiles: { a: { baseURL: "https://a.example.test", apiKey: "a-key" } }, current: "a" });
+  const local = await writeProfiles({ profiles: { codex: { a: { baseURL: "https://a.example.test", apiKey: "a-key" } } }, current: { codex: "a" } });
   const remote = await mkdtemp(join(tmpdir(), "ccs-sync-remote-"));
   const { binDir, logPath } = await createFakeSsh();
   const env = { PATH: `${binDir}:${process.env.PATH}`, FAKE_SSH_HOME: remote, FAKE_SSH_LOG: logPath };
   const remoteProfiles = join(remote, ".config", "codex-tools", "profiles.json");
   try {
     await mkdir(dirname(remoteProfiles), { recursive: true });
-    await writeFile(remoteProfiles, JSON.stringify({ profiles: {}, current: "x" }), "utf8");
+    await writeFile(remoteProfiles, JSON.stringify({ profiles: {}, current: { codex: "x" } }), "utf8");
     const hourAgo = new Date(Date.now() - 3_600_000);
     await utimes(remoteProfiles, hourAgo, hourAgo);
     await assert.rejects(() => runCcsInteractive(["sync", "box"], local, [
       ["Direction", KEYS.enter],
       ["Apply changes?", async () => {
-        await writeFile(remoteProfiles, JSON.stringify({ profiles: {}, current: "edited" }), "utf8");
+        await writeFile(remoteProfiles, JSON.stringify({ profiles: {}, current: { codex: "edited" } }), "utf8");
         process.stdin.write("yes\n");
       }],
     ], env), /remote profiles\.json changed after preview/);
-    assert.equal(JSON.parse(await readFile(remoteProfiles, "utf8")).current, "edited");
+    assert.deepEqual(JSON.parse(await readFile(remoteProfiles, "utf8")).current, { codex: "edited" });
     await assert.rejects(access(join(remote, ".config", "codex-tools", "backups")));
   } finally {
     await rm(binDir, { recursive: true, force: true });
@@ -649,10 +688,12 @@ test("ccs sync refuses to push over a remote file that changed after the preview
 test("ccs remove picks a profile, previews the current switch, and writes after yes", async () => {
   const home = await writeProfiles({
     profiles: {
-      test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" },
-      test002: { baseURL: "https://test002.example.test", apiKey: "test002-key-123456" },
+      codex: {
+        test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" },
+        test002: { baseURL: "https://test002.example.test", apiKey: "test002-key-123456" },
+      },
     },
-    current: "test001",
+    current: { codex: "test001" },
   });
   const profilesFile = join(home, ".config", "codex-tools", "profiles.json");
   try {
@@ -666,14 +707,14 @@ test("ccs remove picks a profile, previews the current switch, and writes after 
     assert.match(declined.output, /test001\s+CODEX\s+https:\/\/test001\.example\.test\s+\(current\)/);
     assert.match(declined.output, /current:\s+CODEX test001 -> test002/);
     assert.equal(declined.output.includes("test001-key-123456"), false);
-    assert.ok(JSON.parse(await readFile(profilesFile, "utf8")).profiles.test001);
+    assert.ok(JSON.parse(await readFile(profilesFile, "utf8")).profiles.codex.test001);
 
     await runCcsInteractive(["remove"], home, [
       ["Remove which profile?", KEYS.enter],
       ["Apply changes?", "yes\n"],
     ]);
     const profiles = JSON.parse(await readFile(profilesFile, "utf8"));
-    assert.deepEqual(Object.keys(profiles.profiles), ["test002"]);
+    assert.deepEqual(Object.keys(profiles.profiles.codex), ["test002"]);
     assert.deepEqual(profiles.current, { codex: "test002" });
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -683,12 +724,14 @@ test("ccs remove picks a profile, previews the current switch, and writes after 
 test("ccs use defaults to the previously used profile, switches on enter, and records the switch", async () => {
   const home = await writeProfiles({
     profiles: {
-      test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" },
-      test002: { baseURL: "https://test002.example.test", apiKey: "test002-key-123456" },
-      local: { baseURL: "https://local.example.test", apiKey: "local-key-123456" },
-      empty: { baseURL: "https://empty.example.test", apiKey: "" },
+      codex: {
+        test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" },
+        test002: { baseURL: "https://test002.example.test", apiKey: "test002-key-123456" },
+        local: { baseURL: "https://local.example.test", apiKey: "local-key-123456" },
+        empty: { baseURL: "https://empty.example.test", apiKey: "" },
+      },
     },
-    current: "test001",
+    current: { codex: "test001" },
   });
   const usagePath = join(home, ".cache", "codex-tools", "profile-usage.json");
   const ago = (ms) => new Date(Date.now() - ms).toISOString();
@@ -697,11 +740,13 @@ test("ccs use defaults to the previously used profile, switches on enter, and re
     await writeFile(join(home, ".codex", "config.toml"), 'model_provider = "codex"\n\n[model_providers.codex]\nbase_url = "https://test001.example.test"\n', "utf8");
     await mkdir(dirname(usagePath), { recursive: true });
     await writeFile(usagePath, JSON.stringify({
-      version: 1,
+      version: 2,
       profiles: {
-        test001: { requested_at: ago(60_000), switched_at: ago(3 * 86_400_000) },
-        test002: { launched_at: ago(5 * 3_600_000) },
-        local: { switched_at: ago(10 * 86_400_000) },
+        codex: {
+          test001: { requested_at: ago(60_000), switched_at: ago(3 * 86_400_000) },
+          test002: { launched_at: ago(5 * 3_600_000) },
+          local: { switched_at: ago(10 * 86_400_000) },
+        },
       },
     }), "utf8");
 
@@ -710,7 +755,8 @@ test("ccs use defaults to the previously used profile, switches on enter, and re
     assert.match(list, /local .*used -\s+switched 10d ago/);
     const plain = await runCcsDirect(["use"], home);
     assert.match(plain, /run in an interactive terminal to switch/);
-    await assert.rejects(() => runCcsDirect(["use", "test002"], home), /usage: ccs use/);
+    await assert.rejects(() => runCcsDirect(["use", "missing"], home), /profile not found: missing/);
+    await assert.rejects(() => runCcsDirect(["use", "test002", "extra"], home), /usage: ccs use/);
 
     const { output } = await runCcsInteractive(["use"], home, [["Switch to which profile?", KEYS.enter]]);
     assert.match(output, /test001\s+CODEX · current · used 1m ago · switched 3d ago/);
@@ -721,17 +767,17 @@ test("ccs use defaults to the previously used profile, switches on enter, and re
     assert.match(await readFile(join(home, ".codex", "config.toml"), "utf8"), /base_url = "https:\/\/test002\.example\.test"/);
     assert.equal(JSON.parse(await readFile(join(home, ".codex", "auth.json"), "utf8")).OPENAI_API_KEY, "test002-key-123456");
     const usage = JSON.parse(await readFile(usagePath, "utf8"));
-    assert.ok(Date.now() - Date.parse(usage.profiles.test002.switched_at) < 60_000);
-    assert.ok(Date.now() - Date.parse(usage.profiles.test002.launched_at) > 4 * 3_600_000);
+    assert.ok(Date.now() - Date.parse(usage.profiles.codex.test002.switched_at) < 60_000);
+    assert.ok(Date.now() - Date.parse(usage.profiles.codex.test002.launched_at) > 4 * 3_600_000);
 
-    const unchanged = await runCcsInteractive(["use"], home, [["Switch to which profile?", `${KEYS.down}${KEYS.enter}`]]);
-    assert.match(unchanged.output, /✔ Switch to which profile\? · CODEX · test002/);
-    assert.match(unchanged.output, /no changes\./);
+    const unchanged = await runCcsDirect(["use", "test002"], home);
+    assert.match(unchanged, /no changes\./);
 
     await writeFile(join(home, ".codex", "auth.json"), JSON.stringify({ OPENAI_API_KEY: "stale-key" }), "utf8");
-    const reapplied = await runCcsInteractive(["use"], home, [["Switch to which profile?", `${KEYS.down}${KEYS.enter}`]]);
-    assert.match(reapplied.output, /current:\s+test002\s+Codex files re-applied/);
+    const reapplied = await runCcsDirect(["use", "test002"], home);
+    assert.match(reapplied, /current:\s+test002\s+Codex files re-applied/);
     assert.equal(JSON.parse(await readFile(join(home, ".codex", "auth.json"), "utf8")).OPENAI_API_KEY, "test002-key-123456");
+    assert.match(await runCcsDirect(["use", "test001"], home), /current:\s+CODEX test002 -> test001/);
 
     await assert.rejects(
       () => runCcs(["dist/bin/ccs.js", "toggle"], home, { XDG_CACHE_HOME: join(home, ".cache") }),
@@ -744,9 +790,9 @@ test("ccs use defaults to the previously used profile, switches on enter, and re
 
 test("profile tabs browse and remove only the selected platform", async () => {
   const home = await writeProfiles({ profiles: {
-    pool: { platform: "claude", baseURL: "https://claude.example.test", apiKey: "claude-token" },
-    test001: { baseURL: "https://codex.example.test", apiKey: "codex-token" },
-  }, current: { codex: "test001", claude: "pool" } });
+    claude: { test001: { baseURL: "https://claude.example.test", apiKey: "claude-token" } },
+    codex: { test001: { baseURL: "https://codex.example.test", apiKey: "codex-token" } },
+  }, current: { codex: "test001", claude: "test001" } });
   const file = join(home, ".config", "codex-tools", "profiles.json");
   try {
     const before = await readFile(file, "utf8");
@@ -758,13 +804,14 @@ test("profile tabs browse and remove only the selected platform", async () => {
     assert.doesNotMatch(list.output.slice(0, list.output.indexOf("[CLAUDE]")), /claude.example.test/);
     assert.equal(await readFile(file, "utf8"), before);
     const plain = await runCcsDirect(["list"], home);
-    assert.match(plain, /^CODEX\n[\s\S]*test001[\s\S]*\nCLAUDE\n[\s\S]*pool/m);
+    assert.match(plain, /^CODEX\n[\s\S]*test001[\s\S]*\nCLAUDE\n[\s\S]*test001/m);
     await runCcsInteractive(["remove"], home, [
       ["Remove which profile?", `${KEYS.right}${KEYS.enter}`],
       ["Apply changes?", "yes\n"],
     ]);
     const data = JSON.parse(await readFile(file, "utf8"));
-    assert.deepEqual(Object.keys(data.profiles), ["test001"]);
+    assert.deepEqual(Object.keys(data.profiles.codex), ["test001"]);
+    assert.deepEqual(data.profiles.claude, {});
     assert.deepEqual(data.current, { codex: "test001" });
     await runCcsInteractive(["remove"], home, [
       ["Remove which profile?", `${KEYS.right}${KEYS.enter}`],
@@ -786,6 +833,7 @@ test("ccs add queries models only after saving and retains the profile on query 
   });
   const home = await writeProfiles({ profiles: {} });
   const steps = (lastKey) => [
+    ["Profile platform", KEYS.enter],
     ["baseURL", `${baseUrl}${KEYS.enter}`],
     ["apiKey", `test-key${KEYS.enter}`],
     ["Provider API", lastKey],
@@ -797,7 +845,7 @@ test("ccs add queries models only after saving and retains the profile on query 
     await assert.rejects(runCcsInteractive(["add", "local"], home, steps(KEYS.enter)), /HTTP 503/);
     assert.equal(requests, 1);
     const data = JSON.parse(await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8"));
-    assert.deepEqual(data.profiles.local, { baseURL: baseUrl, apiKey: "test-key" });
+    assert.deepEqual(data.profiles.codex.local, { baseURL: baseUrl, apiKey: "test-key" });
   } finally {
     await closeServer(server);
     await rm(home, { recursive: true, force: true });
@@ -811,52 +859,47 @@ test("ccs add edits a chosen profile or creates a new one with masked keys", asy
     response.end(JSON.stringify({ data: [{ id: "gpt-local", owned_by: "openai" }] }));
   });
   const home = await writeProfiles({
-    profiles: { test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" } },
-    current: "test001",
+    profiles: { claude: { test001: { baseURL: baseUrl, apiKey: "test001-key-123456" } } },
+    current: { claude: "test001" },
   });
   const profilesFile = join(home, ".config", "codex-tools", "profiles.json");
   try {
     await assert.rejects(() => runCcsDirect(["add"], home), /ccs add requires an interactive terminal/);
     await assert.rejects(() => runCcsDirect(["add", "test001", "extra"], home), /usage: ccs add/);
 
-    const edited = await runCcsInteractive(["add"], home, [
-      ["Add or edit which profile?", `${KEYS.down}${KEYS.enter}`],
+    const edited = await runCcsInteractive(["add", "test001"], home, [
+      ["Profile platform", KEYS.enter],
       ["baseURL", KEYS.enter],
       ["apiKey", KEYS.enter],
-      ["Provider API", `${KEYS.down}${KEYS.enter}`],
     ]);
-    assert.doesNotMatch(edited.output, /Apply changes\?/);
-    assert.equal(edited.output.includes("test001-key-123456"), false);
-    assert.deepEqual(JSON.parse(await readFile(profilesFile, "utf8")).profiles.test001, {
-      baseURL: "https://test001.example.test",
-      apiKey: "test001-key-123456",
-      routeConversion: { enabled: true },
-    });
-
-    const named = await runCcsInteractive(["add", "test001"], home, [
-      ["baseURL", KEYS.enter],
-      ["apiKey", KEYS.enter],
-      ["Provider API", KEYS.enter],
-    ]);
-    assert.doesNotMatch(named.output, /Add or edit which profile|Profile name|Apply changes\?/);
-    assert.deepEqual(requests, []);
+    assert.doesNotMatch(edited.output, /Profile name|Apply changes\?|test001-key-123456/);
+    assert.match(edited.output, /Profile platform · CLAUDE/);
+    assert.match(edited.output, /gpt-local/);
 
     const secret = "local-secret-abcdef";
     const created = await runCcsInteractive(["add"], home, [
-      ["Add or edit which profile?", KEYS.enter],
+      ["Profile platform", KEYS.enter],
       ["Profile name", `test001${KEYS.enter}`],
-      ["profile test001 exists", `${KEYS.backspace.repeat(7)}local${KEYS.enter}`],
       ["baseURL", `${baseUrl}${KEYS.enter}`],
       ["apiKey", `${secret}${KEYS.enter}`],
-      ["Provider API", KEYS.enter],
+      ["Provider API", `${KEYS.down}${KEYS.enter}`],
     ]);
     assert.doesNotMatch(created.output, /Apply changes\?/);
     assert.equal(created.output.includes(secret), false);
     assert.match(created.output, /gpt-local/);
-    assert.deepEqual(requests, [{ url: "/v1/models", authorization: `Bearer ${secret}` }]);
+    assert.deepEqual(requests, [
+      { url: "/v1/models", authorization: "Bearer test001-key-123456" },
+      { url: "/v1/models", authorization: `Bearer ${secret}` },
+    ]);
     const profiles = JSON.parse(await readFile(profilesFile, "utf8"));
-    assert.deepEqual(profiles.profiles.local, { baseURL: baseUrl, apiKey: secret });
-    assert.deepEqual(profiles.current, { codex: "test001" });
+    assert.deepEqual(profiles.profiles.codex.test001, { baseURL: baseUrl, apiKey: secret, routeConversion: { enabled: true } });
+    assert.equal(profiles.profiles.claude.test001.apiKey, "test001-key-123456");
+    assert.deepEqual(profiles.current, { codex: "test001", claude: "test001" });
+
+    await runCcsInteractive(["models", "test001"], home, [["Profile platform", `${KEYS.down}${KEYS.enter}`]]);
+    assert.equal(requests.at(-1).authorization, "Bearer test001-key-123456");
+    await runCcsDirect(["models"], home);
+    assert.equal(requests.at(-1).authorization, `Bearer ${secret}`);
   } finally {
     await closeServer(server);
     await rm(home, { recursive: true, force: true });

@@ -7,7 +7,7 @@
 | `codex` (default) | Codex CLI | `~/.codex/config.toml` provider `base_url`, `~/.codex/auth.json` | everything except the Claude paths |
 | `claude` | Claude Code | `~/.claude/settings.json` `env.ANTHROPIC_BASE_URL` and `env.ANTHROPIC_AUTH_TOKEN` | `/v1/messages`, `/v1/messages/*` |
 
-Each platform has its own current profile in `profiles.current`, such as `{ "codex": "test001", "claude": "pool" }`; switching one never touches the other platform's files. A profile without `platform` is a `codex` profile.
+Profiles are stored under `profiles.codex` and `profiles.claude`. Both platforms can use the same name. The top-level `current` object records the active name for each platform, and switching writes only that client's files.
 
 Terminal output prints platform identifiers in upper case with a fixed color each: `CODEX` green and `CLAUDE` orange. `profiles.json` keeps the lower-case values.
 
@@ -48,7 +48,7 @@ ccs proxy search
 ccs proxy compact
 ccs proxy config
 ccs proxy install|restart|restore|serve
-ccs use
+ccs use [NAME]
 ccs list | l
 ccs config
 ccs sync [user@host]
@@ -57,14 +57,14 @@ ccs remove
 ccs stats
 ```
 
-`ccs list`, `ccs use`, `ccs add`, and `ccs remove` show CODEX / CLAUDE tabs
+`ccs list`, `ccs use` without a name, and `ccs remove` show CODEX / CLAUDE tabs
 in a terminal, starting on CODEX. Use Left/Right to switch platform and Up/Down
 to move within its profiles. Empty tabs remain available. Enter selects a profile;
 for `ccs list`, Enter closes the read-only browser. Esc cancels. Non-interactive
 `list` and `use` output separate platform groups. `ccs list` marks each platform's
 current profile with `*` and shows URL, masked key, conversion, and usage times.
 
-`ccs models [PROFILE]` reads the model list from the selected profile's `v1/models` endpoint and prints `model`, `owned_by`, and `created` columns. It uses the current profile unless `PROFILE` is given, sends the profile API key as `Authorization: Bearer`, and resolves the endpoint from the profile `baseURL`:
+`ccs models [PROFILE]` reads the model list from the selected profile's `v1/models` endpoint and prints `model`, `owned_by`, and `created` columns. With no name it uses the current Codex profile. A name shared by both platforms opens a platform prompt and requires a terminal. The request sends the profile API key as `Authorization: Bearer` and resolves the endpoint from its `baseURL`.
 
 - `https://ai.example.com` and `https://ai.example.com/v1` become `https://ai.example.com/v1/models`.
 - `https://ai.example.com/api/v1` becomes `https://ai.example.com/api/v1/models`.
@@ -77,28 +77,31 @@ Initial profile defaults are stored in this repository:
 config/ccs-profiles.json
 ```
 
-`ccs config` creates `profiles.json` from that template when the file is missing:
+`ccs config` can create a missing `profiles.json` from that template. This example shows both platform groups and an optional proxy route.
 
 ```json
 {
   "profiles": {
-    "test001": {
-      "baseURL": "https://ai.example.com",
-      "apiKey": "",
-      "routeConversion": {
-        "enabled": false
+    "codex": {
+      "test001": {
+        "baseURL": "https://ai.example.com",
+        "apiKey": ""
+      },
+      "test002": {
+        "baseURL": "https://codex.example.com",
+        "apiKey": ""
       }
     },
-    "test002": {
-      "baseURL": "https://codex.example.com",
-      "apiKey": "",
-      "routeConversion": {
-        "enabled": false
+    "claude": {
+      "test001": {
+        "baseURL": "https://claude.example.com",
+        "apiKey": ""
       }
     }
   },
   "current": {
-    "codex": "test001"
+    "codex": "test001",
+    "claude": "test001"
   },
   "proxy": {
     "search": {
@@ -115,9 +118,11 @@ config/ccs-profiles.json
 }
 ```
 
-Set `routeConversion.enabled` to `true` for a provider that only accepts Chat Completions. The proxy keeps Codex on the Responses API and translates both directions. `ccs`, `ccs list`, and `ccs PROFILE` show the active value. Fill in the API keys manually. The file is written with `0600` permissions.
+Set `routeConversion.enabled` to `true` on a Codex profile for a provider that only accepts Chat Completions. The proxy keeps Codex on the Responses API and translates both directions. `ccs`, `ccs list`, and `ccs PROFILE` show the active value. Fill in the API keys manually. The file is written with `0600` permissions.
 
-When proxy mode is installed, run `ccs proxy search` to show alpha-search forwarding and pick its provider, or `off`, from a list. Profiles without a `baseURL` or `apiKey` are shown but cannot be selected. Picking a profile selects and enables it in one step; `off` disables forwarding and keeps the stored profile. The change is previewed and written after exact `yes`. The example above sends `/alpha/search` and `/v1/alpha/search` to `test002`; an explicit `cx run PROFILE` (or equivalent) profile remains higher priority.
+To upgrade a flat `profiles.json`, back up the file and move each entry into `profiles.codex` or `profiles.claude` according to its former `platform` field. Entries without that field go under `profiles.codex`. Remove the per-entry `platform` field. Keep the other settings and the top-level `current` map. If `current` is still a string, change it to `{ "codex": "NAME" }` using that name. Convert both devices' files before running `ccs sync`.
+
+When proxy mode is installed, run `ccs proxy search` to show alpha-search forwarding and select a Codex provider or `off`. Profiles without a `baseURL` or `apiKey` are shown but cannot be selected. Picking a profile enables forwarding. Choose `off` to disable forwarding while keeping the stored profile. The change is previewed and written after exact `yes`. The example above sends `/alpha/search` and `/v1/alpha/search` to Codex `test002`. An explicit `cx run PROFILE` selection takes priority.
 
 Run `ccs proxy compact` and pick a profile to route standalone `/responses/compact` and `/v1/responses/compact` calls, plus explicitly marked compaction requests, through a dedicated provider; it works like `ccs proxy search`, and `off` disables it. Explicit `run PROFILE` selection takes priority. Native remote-compaction v2 requests with boolean stream: true and a compaction_trigger item anywhere in input[] are also routed and marked [C]. The request model and body stay unchanged. The provider must support the compact API and return compaction items accepted by the main provider; cross-provider interoperability requires verification. Compaction performed inside a normal server response cannot be routed separately.
 
@@ -133,7 +138,7 @@ ccs config
 
 | File | Template | Missing file | Existing file |
 | --- | --- | --- | --- |
-| `~/.config/codex-tools/profiles.json` | `ccs-profiles.json` | created | template profiles that are absent can be added |
+| `~/.config/codex-tools/profiles.json` | `ccs-profiles.json` | created | template profiles missing from their platform can be added |
 | `~/.codex/config.toml` | `codex-config.toml` | created | missing keys and sections can be added; differing values can be replaced |
 | `~/.codex/AGENTS.md` | `codex-agents.md` | created | can be replaced as a whole |
 
@@ -152,9 +157,9 @@ ccs sync user@host
 
 `ccs sync` copies `~/.config/codex-tools/profiles.json` between this device and another over the system `ssh`, so authentication follows your keys, agent, `~/.ssh/config`, and known hosts, and password prompts appear in the terminal. The target is `[user@]host[:port]` or an `~/.ssh/config` alias. Without an argument, it lists remembered devices, newest first, plus `+ new device`. The remote device needs a POSIX shell and the same path under its home directory; it does not need `ccs`.
 
-The command reads the remote file and prints both sides: profile count, current profile, modification time, and which profiles exist on one side only or differ, plus differing top-level settings such as `proxy`. When the files match, it prints `in sync.` Otherwise choose `pull` (remote replaces local) or `push` (local replaces remote); the newer file's direction is preselected. The masked diff is printed and the file is written after exact `yes`.
+The command shows the profile count, current profiles, and modification time on each device. It lists missing or differing profiles as `platform/NAME` and also shows differing settings such as `proxy`. When the files match, it prints `in sync.` Otherwise choose `pull` (remote replaces local) or `push` (local replaces remote). The newer file's direction is preselected. The masked diff is printed and the file is written after exact `yes`.
 
-Sync replaces the whole file, with one exception: `current` belongs to each device, so the target keeps its own current profile while the incoming file still contains it. Before writing, the target file is backed up to `backups/ccs-…/profiles.json` beside it, on the device that receives it. A push writes through a temporary file, refuses to replace a remote file that changed after the preview, and keeps the file at `0600`. When a pull changes the URL or key of the local current profile, the local Codex files switch to it as `ccs use` does. After a push that changes the remote current profile, run `ccs use` on that device and select its current profile to re-apply it.
+Sync replaces the file while keeping the target device's current profile for each platform if the incoming file contains that name on the same platform. Otherwise it uses the incoming current setting. Before writing, the target file is backed up to `backups/ccs-…/profiles.json` on the receiving device. A push writes through a temporary file, refuses to replace a remote file that changed after the preview, and keeps the file at `0600`. A pull reapplies changed active profiles with API keys to their respective clients. After a push that changes the remote current profile, use `ccs use` on that device to reapply it.
 
 Without a terminal, `ccs sync user@host` connects with `BatchMode=yes`, prints the comparison, and writes nothing. Remembered devices live in `~/.cache/codex-tools/sync-hosts.json` (see [CLI runtime records](./CLI_RUNTIME_RECORDS.md#sync-devices)).
 
@@ -164,7 +169,7 @@ Add or update a profile interactively:
 ccs add [NAME]
 ```
 
-`ccs add NAME` uses NAME directly: an existing name opens editing with its platform; a new name creates a Codex profile. Without NAME, `ccs add` lists existing profiles plus `+ new profile`. Editing a profile shows its current `baseURL` and masked `apiKey`; press Enter to keep a value. A new profile uses the active platform tab and asks for a name; an existing profile keeps its platform. The API key is masked while typing. A codex profile's last step chooses between a Responses provider and a Chat Completions-only provider. The first profile of a platform becomes that platform's current profile. The result is shown with a masked key and saved after the final field, for both creation and editing; no `yes` confirmation is required. Esc during input cancels without saving. After a new profile is saved, `ccs add` automatically runs `models` for that profile. Model-query failures return an explicit error while keeping the saved profile. Editing a profile does not query models.
+`ccs add` prompts for the platform first. With `NAME` present on exactly one platform, that platform is preselected. Otherwise Codex is preselected. The command uses the supplied name or prompts for one, then asks for the URL and masked API key. When that name already exists on the chosen platform, Enter keeps the existing field values. Codex also prompts for the provider API. Esc cancels before saving. The first profile on a platform becomes its current profile. After the last prompt, the command saves the profile and displays its model list. A model-query error leaves the saved profile in place.
 
 Remove a profile:
 
@@ -177,12 +182,14 @@ ccs remove
 Switch the current profile:
 
 ```bash
-ccs use
+ccs use [NAME]
 ```
 
-`ccs use` lists all profiles with their platform, `current`, the last use, and the last switch time. Within the initial CODEX tab, the cursor starts on the most recently active selectable Codex profile that is not current, so `ccs use` followed by Enter returns to the previous profile. Profiles without an API key cannot be selected. Selecting a profile switches immediately: the selection is the confirmation. It makes the profile current for its platform and writes only that platform's files (see the table above); other keys in those files stay unchanged, and Claude Code `ANTHROPIC_API_KEY` is removed so only the Bearer token is sent. Selecting a current profile changes nothing unless its files no longer match it, in which case it re-applies them; with proxy mode the files must point at the proxy, so selecting the current profile after `ccs proxy install` routes that client through the proxy. A running Claude Code process reads `settings.json` at startup; with proxy mode it keeps using the proxy, which follows the new current profile. Without a terminal, it prints the list only. When proxy mode is installed, the proxy uses the new current profile as the active upstream and API key for new requests.
+`ccs use NAME` switches directly when the name matches one platform and prompts for a platform when both match. A missing name returns an error. Without a name, `ccs use` lists the profiles and usage times. The Codex tab preselects the most recently active selectable profile other than the current one. A terminal is required for either prompt. Without one, the no-argument command prints the list.
 
-Profile times live in `~/.cache/codex-tools/profile-usage.json`, outside the device-synced `profiles.json`:
+Switching requires an API key and applies immediately. CCS updates that platform's current profile and client settings. For Claude Code it removes `ANTHROPIC_API_KEY` so requests use the Bearer token. Selecting a current profile reapplies it when the client files differ. In proxy mode the client points to the local proxy, which reads the active upstream for each new request. Claude Code reads its settings at startup.
+
+Profile times are stored by platform and name in `~/.cache/codex-tools/profile-usage.json`, outside the device-synced `profiles.json`.
 
 - `switched_at`: the profile became current through `ccs use`.
 - `launched_at`: `cx run`, `cxx run`, or `cxxs run` started Codex with the profile.
@@ -195,6 +202,8 @@ Show a profile without switching:
 ```bash
 ccs PROFILE
 ```
+
+A shared name opens the same platform prompt as `ccs models PROFILE`.
 
 Proxy commands live under `ccs proxy`:
 
@@ -257,7 +266,7 @@ Behavior:
 - `ccs proxy restore` resolves `profiles.current.codex` when preview is built, backs up the current config, changes and verifies only the installed provider's `base_url` to that profile's `baseURL`, stops the proxy, and removes state. Install and restore backups remain available for manual recovery; unrelated config edits, profiles, and authentication stay unchanged.
 - `ccs proxy` reads one active upstream for each new request. A validated internal `x-ccs-profile` header from a Codex wrapper `run PROFILE` selects that profile for the request; otherwise the proxy uses `profiles.current`. It removes the internal routing header and overwrites incoming `Authorization`, `api-key`, and `x-api-key` headers with `Authorization: Bearer <selected profile apiKey>`. Long-running ordinary Codex CLI processes therefore keep using the proxy URL after `ccs use`, while explicit profile launches remain pinned to their requested profile.
 - A profile can set `routeConversion.enabled` when its provider only supports Chat Completions. `ccs add` prompts for this setting. Codex continues to send `/responses`; the proxy sends `/v1/chat/completions` upstream and returns equivalent Responses JSON or SSE events, including the terminal `response.completed` event.
-- When status retry is enabled, configured HTTP error responses (default: 429, 503, and transient gateway 520) are withheld and retried while the configured total window allows another wait and dispatch. In `passthrough + retry`, every non-stream response body up to 1 MiB is checked for the Capacity message, including bodies returned with HTTP `200`; matching responses use the same window and backoff while counting as `upstream_capacity`. Non-matching responses follow the ordinary status rule. The proxy honors `Retry-After` seconds or HTTP dates when they fit the configured window; otherwise it uses full-jitter exponential backoff capped by `backoff_max_ms`. The window starts with the first upstream fetch. Before every retry dispatch, an unpinned request reloads `profiles.current.codex`; explicit `x-ccs-profile` requests stay pinned. Expiry returns the last original response. An aborted request, premature client socket close, or unfinished response close stops the wait and prevents another upstream attempt. In `passthrough`, final responses remain uninspected.
+- When status retry is enabled, configured HTTP error responses (default: 429, 503, and transient gateway 520) are withheld and retried while the configured total window allows another wait and dispatch. In `passthrough + retry`, every non-stream response body up to 1 MiB is checked for the Capacity message, including bodies returned with HTTP `200`; matching responses use the same window and backoff while counting as `upstream_capacity`. Non-matching responses follow the ordinary status rule. The proxy honors `Retry-After` seconds or HTTP dates when they fit the configured window; otherwise it uses full-jitter exponential backoff capped by `backoff_max_ms`. The window starts with the first upstream fetch. Before every retry dispatch, an unpinned request resolves the route again on its platform. Explicit `x-ccs-profile` requests stay pinned. Expiry returns the last original response. An aborted request, premature client socket close, or unfinished response close stops the wait and prevents another upstream attempt. In `passthrough`, final responses remain uninspected.
 - After `ccs use`, run `ccs proxy reroute` to preview default-profile requests currently waiting after 429, 503, 520, or a Capacity response. Exact `yes` wakes every still-eligible wait immediately; its next attempt uses the new current profile on the original client connection. Fetching, forwarding, completed, and explicitly pinned requests are excluded. Reroute preserves the original retry deadline and counters.
 - Use `ccs proxy cancel` when a Codex UI session has been closed but its request connection is still open. It lists current 429, 503, 520, or Capacity retry waits, lets you select requests with space (`a` selects all), then previews the selection and requires exact `yes`. Cancellation also applies to pinned waits, prevents the next attempt, and records status `499`.
 - Use `ccs proxy capture` to save the next complete client-boundary HTTP exchanges. The list starts with `all sessions` (every request through the proxy, including requests without a session) and `next new session` (the first Codex session created after the capture starts, such as a newly opened `cx`), followed by sessions from active and recent requests. Select one, enter a request count (default `5`), and the command shows live progress. Press `c` to cancel the capture (already written files are retained) or `q` to leave the view while the capture continues; running `ccs proxy capture` again reopens the view. The view closes by itself when the requested count is reached and prints the result. The selected short session id binds the first matching full session id; an ambiguous later match ends the task with an explicit error. Captures start after arming, stop automatically after the requested count, and live under `~/.cache/codex-tools/proxy/captures/` as private metadata plus byte-exact request/response body files. Authentication and cookie headers are redacted; prompt and response bodies are intentionally retained until manually removed. Proxy restart discards an unfinished capture task.

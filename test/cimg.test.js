@@ -24,7 +24,9 @@ const pngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0
 const profiles = async () => ({
   current: { codex: "test" },
   profiles: {
-    test: { baseURL: "https://images.example.test", apiKey: "secret-key" },
+    codex: {
+      test: { baseURL: "https://images.example.test", apiKey: "secret-key" },
+    },
   },
 });
 
@@ -411,8 +413,10 @@ test("cimg respects configured defaults from profiles.json", () => {
   const configuredProfiles = {
     current: { codex: "test001" },
     profiles: {
-      test001: { baseURL: "https://ai.example.test", apiKey: "key1" },
-      fal: { baseURL: "https://fal.example.test", apiKey: "key2" },
+      codex: {
+        test001: { baseURL: "https://ai.example.test", apiKey: "key1" },
+        fal: { baseURL: "https://fal.example.test", apiKey: "key2" },
+      },
     },
     cimg: {
       profile: "fal",
@@ -454,8 +458,10 @@ test("cimg config interactive setup updates cimg defaults in profiles.json", asy
   const initialProfiles = {
     current: { codex: "test001" },
     profiles: {
-      test001: { baseURL: "https://ai.example.test", apiKey: "key1" },
-      fal: { baseURL: "https://fal.example.test", apiKey: "key2" },
+      codex: {
+        test001: { baseURL: "https://ai.example.test", apiKey: "key1" },
+        fal: { baseURL: "https://fal.example.test", apiKey: "key2" },
+      },
     },
   };
 

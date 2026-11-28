@@ -44,7 +44,7 @@ test("usage commands keep known subcommands and flag names only", () => {
 test("tools append one usage record per run without argument values", async () => {
   await withHome(async (home, env) => {
     await mkdir(join(home, ".config", "codex-tools"), { recursive: true });
-    await writeFile(join(home, ".config", "codex-tools", "profiles.json"), JSON.stringify({ profiles: {}, current: "test001" }), "utf8");
+    await writeFile(join(home, ".config", "codex-tools", "profiles.json"), JSON.stringify({ profiles: {}, current: { codex: "test001" } }), "utf8");
     await execNodeStdout([join(repoRoot, "dist/bin/ccs.js"), "list"], { cwd: repoRoot, env });
     await assert.rejects(() => execNodeStdout([join(repoRoot, "dist/bin/ccs.js"), "models", "missing-secret"], { cwd: repoRoot, env }));
     const text = await readFile(join(home, ".cache", "codex-tools", "usage.jsonl"), "utf8");

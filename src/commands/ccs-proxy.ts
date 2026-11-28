@@ -17,7 +17,7 @@ import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
 import { colorCount, colorName, colorPath, colorUrl, printKeyValue } from "../lib/output.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { createLiveViewController, runLiveView } from "../lib/live-view.js";
-import { assertProfile, currentProfileName, readProfiles, writeProfiles, type Platform, type ProfilesFile, type ProxyRouteConfig, type ProxyRouteName } from "../lib/profiles.js";
+import { assertProfile, currentProfileName, profileFor, profilesOf, readProfiles, writeProfiles, type Platform, type ProfilesFile, type ProxyRouteConfig, type ProxyRouteName } from "../lib/profiles.js";
 import { recordProfileUsage } from "../lib/profile-usage.js";
 import { formatShortcut, input, isInteractive, multiSelect, readShortcutKey, select, type Choice, type Shortcut } from "../lib/prompt.js";
 import { setUsageCommand } from "../lib/usage.js";
@@ -1023,7 +1023,7 @@ function resolveProxyUpstream(profiles: ProfilesFile, requestedProfile?: string,
   if (!name) {
     throw new Error(`profiles.current.${platform} was not found`);
   }
-  const profile = profiles.profiles?.[name];
+  const profile = profileFor(profiles, platform, name);
   if (!profile) {
     if (requestedProfile || routeProfile) {
       throw new ProxyProfileSelectionError(`proxy profile ${name} was not found`);
@@ -1047,7 +1047,7 @@ function resolveProxyUpstream(profiles: ProfilesFile, requestedProfile?: string,
     name,
     baseURL,
     apiKey: profile.apiKey,
-    routeConversion: profile.routeConversion,
+    routeConversion: platform === "codex" ? profile.routeConversion : undefined,
   };
 }
 
@@ -2831,7 +2831,7 @@ async function buildProxyInstallPlan(options: ProxyOptions): Promise<ProxyInstal
   if (!codexCurrent) {
     throw new Error("profiles.current.codex was not found");
   }
-  if (!profiles.profiles?.[codexCurrent]) {
+  if (!profileFor(profiles, "codex", codexCurrent)) {
     throw new Error(`profiles.current.codex ${codexCurrent} was not found in profiles`);
   }
   const backupPath = path.join(options.stateRoot, "backups", `config-${Date.now()}.toml`);
@@ -2927,7 +2927,7 @@ async function buildProxyRestorePlan(options: ProxyOptions): Promise<ProxyRestor
   if (!current) {
     throw new Error("profiles.current.codex was not found");
   }
-  const targetBaseUrl = profiles.profiles?.[current]?.baseURL;
+  const targetBaseUrl = profileFor(profiles, "codex", current)?.baseURL;
   if (!targetBaseUrl) {
     throw new Error(`profiles.current.codex ${current} has no baseURL`);
   }
@@ -2975,7 +2975,7 @@ async function applyProxyRestorePlan(options: ProxyOptions, plan: ProxyRestorePl
 // `targetBaseUrl` null means the claude current profile's own URL (restore).
 function buildProxyClaudePlan(profiles: ProfilesFile, options: ProxyOptions, proxyBaseUrl: string | null, kind: "install" | "restore"): ProxyClaudePlan | null {
   const name = currentProfileName(profiles, "claude");
-  const profile = name ? profiles.profiles?.[name] : undefined;
+  const profile = profileFor(profiles, "claude", name);
   if (!name || !profile?.baseURL || !profile.apiKey) return null;
   return {
     profileName: name,
@@ -3591,14 +3591,16 @@ async function serveProxy(options: ProxyOptions): Promise<void> {
   let captureTask: ProxyCaptureTask | null = null;
   const profileUsageWrittenAt = new Map<string, number>();
   let profileUsageQueue = Promise.resolve();
-  const noteProfileRequest = (name: string): void => {
+  const noteProfileRequest = (platform: Platform, name: string): void => {
+    const key = `${platform}/${name}`;
     const nowMs = Date.now();
-    if (nowMs - (profileUsageWrittenAt.get(name) ?? 0) < PROXY_PROFILE_USAGE_INTERVAL_MS) return;
-    profileUsageWrittenAt.set(name, nowMs);
+    if (nowMs - (profileUsageWrittenAt.get(key) ?? 0) < PROXY_PROFILE_USAGE_INTERVAL_MS) return;
+    profileUsageWrittenAt.set(key, nowMs);
     profileUsageQueue = profileUsageQueue
-      .then(() => recordProfileUsage(name, "requested_at", new Date(nowMs)))
+      .then(() => recordProfileUsage(platform, name, "requested_at", new Date(nowMs)))
       .catch((error: unknown) => appendProxyJsonLine(proxyLogPath(options.stateRoot), {
         event: "ccs_proxy_profile_usage_failed",
+        platform,
         profile: name,
         error: error instanceof Error ? error.message : String(error),
       }).catch(() => undefined));
@@ -3888,8 +3890,9 @@ async function serveProxy(options: ProxyOptions): Promise<void> {
           const profiles = await readProfiles();
           const requestedProfile = headerSignal(req.headers, CCS_PROXY_PROFILE_HEADER);
           const requestKind = detectProxyRequestKind(req.headers, requestJson, url.pathname);
+          const platform = proxyRequestPlatform(url.pathname);
           const upstreamProfile = resolveProxyUpstream(profiles, requestedProfile, url.pathname, requestKind);
-          noteProfileRequest(upstreamProfile.name);
+          noteProfileRequest(platform, upstreamProfile.name);
           requestHeaders = sanitizeWhitelistedRequestHeaders(req.headers);
           activeRecord.request_bytes = body.length;
           activeRecord.request_body_sha256 = hashRequestBody(body);
@@ -3905,7 +3908,7 @@ async function serveProxy(options: ProxyOptions): Promise<void> {
               ? undefined
               : async () => {
                 const retryUpstream = resolveProxyUpstream(await readProfiles(), undefined, url.pathname, requestKind);
-                noteProfileRequest(retryUpstream.name);
+                noteProfileRequest(platform, retryUpstream.name);
                 return retryUpstream;
               },
             onStatusRetryWait: (wait) => {
@@ -4229,7 +4232,7 @@ function printProxyRouteStatus(profiles: ProfilesFile, route: ProxyRouteName): v
 }
 
 function assertRouteProfile(profiles: ProfilesFile, name: string, route: ProxyRouteName): void {
-  const profile = profiles.profiles?.[name];
+  const profile = profileFor(profiles, "codex", name);
   if (!profile) {
     throw new Error(`ccs proxy ${route} profile was not found: ${name}`);
   }
@@ -4275,7 +4278,7 @@ async function runProxyRouteCommand(route: ProxyRouteName): Promise<void> {
     : "compaction requests";
   const choice = await select<string | null>(`Route ${purpose} to`, [
     { value: null, label: "off", hint: `use the current profile for ${purpose}` },
-    ...Object.entries(profiles.profiles ?? {}).map(([name, profile]) => ({
+    ...Object.entries(profilesOf(profiles, "codex")).map(([name, profile]) => ({
       value: name,
       label: name,
       hint: profile.baseURL,

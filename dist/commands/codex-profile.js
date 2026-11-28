@@ -1,18 +1,17 @@
 import { codexConfigPath } from "../lib/paths.js";
-import { assertProfile, profilePlatform, readProfiles } from "../lib/profiles.js";
+import { profileFor, readProfiles } from "../lib/profiles.js";
 import { readTextIfExists } from "../lib/fs.js";
 import { readTopLevelTomlString } from "../lib/toml.js";
 import { CCS_PROXY_PROFILE_HEADER, ensureProxyRunning, resolveProxyOptions, resolveProxySwitchBaseUrl } from "./ccs-proxy.js";
 const profileApiKeyEnv = "CODEX_TOOLS_PROFILE_API_KEY";
 export async function resolveCodexProfileLaunch(name) {
     const profiles = await readProfiles();
-    const profile = profiles.profiles?.[name];
-    if (!profile) {
+    const normalized = profileFor(profiles, "codex", name);
+    if (!normalized) {
+        if (profileFor(profiles, "claude", name)) {
+            throw new Error(`profile ${name} is a claude profile; Codex needs a codex profile`);
+        }
         throw new Error(`profile not found: ${name}`);
-    }
-    const normalized = assertProfile(profile, name);
-    if (profilePlatform(normalized) !== "codex") {
-        throw new Error(`profile ${name} is a ${profilePlatform(normalized)} profile; Codex needs a codex profile`);
     }
     if (!normalized.baseURL.trim()) {
         throw new Error(`profile ${name} is missing baseURL`);

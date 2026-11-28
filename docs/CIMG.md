@@ -2,7 +2,7 @@
 
 `cimg` generates or edits one PNG through a selected or active profile. Text-only requests call `{baseURL}/v1/images/generations`; requests with one or more reference images call `{baseURL}/v1/images/edits`. If `baseURL` already ends in `/v1`, `cimg` reuses that version path without duplicating it. The default model is `gpt-image-2`; use `--model MODEL` to select another provider model, or `--profile PROFILE` to use a specific profile. Requests use `n=1` and `output_format=png`. Responses may return Base64 image data or an image URL; URL responses are downloaded and validated before saving.
 
-Defaults for profile, model, ratio, size, quality, and output directory can be configured interactively using `cimg config`, which stores configuration under the `cimg` section of `~/.config/codex-tools/profiles.json`.
+Defaults for profile, model, ratio, size, quality, and output directory can be configured interactively using `cimg config`, which stores configuration under the `cimg` section of `~/.config/codex-tools/profiles.json`. Profile names, including those passed with `--profile`, resolve in `profiles.codex`.
 
 ```bash
 cimg

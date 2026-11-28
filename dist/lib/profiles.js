@@ -15,13 +15,6 @@ export function assertProfile(value, name) {
         baseURL: profile.baseURL,
         apiKey: profile.apiKey,
     };
-    if (profile.platform !== undefined) {
-        if (!PLATFORMS.includes(profile.platform)) {
-            throw new Error(`profile ${name} has unknown platform: ${String(profile.platform)}`);
-        }
-        if (profile.platform !== "codex")
-            result.platform = profile.platform;
-    }
     if (profile.routeConversion !== undefined) {
         if (!profile.routeConversion
             || typeof profile.routeConversion !== "object"
@@ -40,18 +33,24 @@ export async function readProfiles() {
     }
     return parseProfiles(text);
 }
-// Validates profiles.json text. The removed `toggle` field is dropped so the next write cleans it up.
-// `strict` also checks every profile entry, for files arriving from another device.
-export function parseProfiles(text, label = "profiles.json", strict = false) {
+export function parseProfiles(text, label = "profiles.json") {
     try {
         const { toggle: _removedToggle, ...profiles } = parseJsonObject(text);
         profiles.current = parseCurrent(profiles.current);
-        if (strict) {
-            if (profiles.profiles !== undefined && (!profiles.profiles || typeof profiles.profiles !== "object" || Array.isArray(profiles.profiles))) {
-                throw new Error("profiles must be an object");
+        if (profiles.profiles !== undefined) {
+            if (!profiles.profiles || typeof profiles.profiles !== "object" || Array.isArray(profiles.profiles)) {
+                throw new Error("profiles must be an object of platform names");
             }
-            for (const [name, profile] of Object.entries(profiles.profiles ?? {})) {
-                assertProfile(profile, name);
+            for (const [platform, entries] of Object.entries(profiles.profiles)) {
+                if (!PLATFORMS.includes(platform)) {
+                    throw new Error("store profiles under profiles.codex or profiles.claude");
+                }
+                if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+                    throw new Error(`profiles.${platform} must be an object of profile names`);
+                }
+                for (const [name, profile] of Object.entries(entries)) {
+                    assertProfile(profile, `${platform}/${name}`);
+                }
             }
         }
         assertProxyRoute(profiles.proxy?.search, "search");
@@ -64,12 +63,9 @@ export function parseProfiles(text, label = "profiles.json", strict = false) {
         throw new Error(`invalid ${label}: ${message.replace(/^invalid profiles\.json: /, "")}`);
     }
 }
-// A plain string is the codex current from before profiles had platforms.
 function parseCurrent(value) {
     if (value === undefined)
         return undefined;
-    if (typeof value === "string")
-        return value ? { codex: value } : {};
     if (!value || typeof value !== "object" || Array.isArray(value)) {
         throw new Error("current must be an object of platform names");
     }
@@ -80,14 +76,15 @@ function parseCurrent(value) {
     }
     return value;
 }
-export function profilePlatform(profile) {
-    return profile?.platform ?? "codex";
-}
 export function currentProfileName(profiles, platform) {
     return profiles.current?.[platform] || undefined;
 }
-export function profilesOf(profiles, platform) {
-    return Object.entries(profiles.profiles ?? {}).filter(([, profile]) => profilePlatform(profile) === platform).map(([name]) => name);
+export function profilesOf(file, platform) {
+    return file.profiles?.[platform] ?? {};
+}
+export function profileFor(file, platform, name) {
+    const profiles = profilesOf(file, platform);
+    return name !== undefined && Object.hasOwn(profiles, name) ? profiles[name] : undefined;
 }
 function assertProxyRoute(value, route) {
     if (value === undefined) {
