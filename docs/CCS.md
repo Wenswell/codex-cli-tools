@@ -49,7 +49,7 @@ ccs proxy compact
 ccs proxy config
 ccs proxy install|restart|restore|serve
 ccs use [NAME]
-ccs list | l
+ccs list [--full] | l [--full]
 ccs config
 ccs sync [user@host]
 ccs add [NAME]
@@ -61,8 +61,10 @@ ccs stats
 in a terminal, starting on CODEX. Use Left/Right to switch platform and Up/Down
 to move within its profiles. Empty tabs remain available. Enter selects a profile;
 for `ccs list`, Enter closes the read-only browser. Esc cancels. Non-interactive
-`list` and `use` output separate platform groups. `ccs list` marks each platform's
-current profile with `*` and shows URL, masked key, conversion, and usage times.
+`list` and `use` output separate platform groups. `ccs list` prints aligned
+columns for current marker, profile, URL, masked key, API conversion, search
+success, and added/used/switched times. URLs show only the host by default;
+`ccs list --full` shows the complete URL. Times use compact relative values.
 
 `ccs models [PROFILE]` reads the model list from the selected profile's `v1/models` endpoint and prints `model`, `owned_by`, and `created` columns. With no name it uses the current Codex profile. A name shared by both platforms opens a platform prompt and requires a terminal. The request sends the profile API key as `Authorization: Bearer` and resolves the endpoint from its `baseURL`.
 
@@ -191,11 +193,13 @@ Switching requires an API key and applies immediately. CCS updates that platform
 
 Profile times are stored by platform and name in `~/.cache/codex-tools/profile-usage.json`, outside the device-synced `profiles.json`.
 
+- `added_at`: a new profile was saved by `ccs add`.
 - `switched_at`: the profile became current through `ccs use`.
 - `launched_at`: `cx run`, `cxx run`, or `cxxs run` started Codex with the profile.
 - `requested_at`: the proxy sent a request with the profile, including search, compaction, and pinned `run PROFILE` routing. The proxy writes it at most once per minute per profile.
+- `search_succeeded_at`: the profile returned a completed 2xx response for an alpha search request.
 
-"Used" is the newer of `launched_at` and `requested_at`. `ccs` shows when the current profile was switched to, and `ccs list` adds `used` and `switched` columns. The file is a display aid: a missing or unreadable file shows no times, and concurrent writers can drop one timestamp update.
+"Used" is the newer of `launched_at` and `requested_at`. `ccs` shows when the current profile was switched to, and `ccs list` shows added, used, and switched times plus whether search succeeded. The file is a display aid: a missing or unreadable file shows no times, and concurrent writers can drop one timestamp update.
 
 Show a profile without switching:
 

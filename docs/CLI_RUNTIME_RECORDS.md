@@ -57,7 +57,7 @@ Record version `1` fields: `recorded_at`, `tool`, `command`, `flags`, `via` (`ar
 
 ## Profile usage times
 
-`~/.cache/codex-tools/profile-usage.json` stores version `2` with ISO timestamps `switched_at`, `launched_at`, and `requested_at` under `profiles.<platform>.<name>`. It is written atomically with `0600` permissions. Readers treat a missing, unreadable, or unknown-version file as empty. The timestamps stay local during profile sync.
+`~/.cache/codex-tools/profile-usage.json` stores version `2` with ISO timestamps `added_at`, `switched_at`, `launched_at`, `requested_at`, and `search_succeeded_at` under `profiles.<platform>.<name>`. It is written atomically with `0600` permissions. Readers treat a missing, unreadable, or unknown-version file as empty. The timestamps stay local during profile sync.
 
 ## Sync devices
 

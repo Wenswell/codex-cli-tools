@@ -4,7 +4,7 @@ import { codexToolsCacheDir } from "./paths.js";
 import { PLATFORMS, type Platform } from "./profiles.js";
 import { writeJsonStateAtomic } from "./runtime-log.js";
 
-export type ProfileUsageEvent = "switched_at" | "launched_at" | "requested_at";
+export type ProfileUsageEvent = "added_at" | "switched_at" | "launched_at" | "requested_at" | "search_succeeded_at";
 
 export type ProfileUsageEntry = Partial<Record<ProfileUsageEvent, string>>;
 
@@ -13,7 +13,7 @@ type ProfileUsageFile = {
   profiles: Partial<Record<Platform, Record<string, ProfileUsageEntry>>>;
 };
 
-const PROFILE_USAGE_EVENTS: ProfileUsageEvent[] = ["switched_at", "launched_at", "requested_at"];
+const PROFILE_USAGE_EVENTS: ProfileUsageEvent[] = ["added_at", "switched_at", "launched_at", "requested_at", "search_succeeded_at"];
 
 export function profileUsagePath(): string {
   return join(codexToolsCacheDir(), "profile-usage.json");

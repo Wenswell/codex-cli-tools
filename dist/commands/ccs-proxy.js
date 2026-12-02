@@ -2857,6 +2857,7 @@ async function serveProxy(options) {
     const statusRetryWaits = new Map();
     let captureTask = null;
     const profileUsageWrittenAt = new Map();
+    const searchSuccessRecorded = new Set();
     let profileUsageQueue = Promise.resolve();
     const noteProfileRequest = (platform, name) => {
         const key = `${platform}/${name}`;
@@ -2870,6 +2871,21 @@ async function serveProxy(options) {
             event: "ccs_proxy_profile_usage_failed",
             platform,
             profile: name,
+            error: error instanceof Error ? error.message : String(error),
+        }).catch(() => undefined));
+    };
+    const noteSuccessfulSearch = (name) => {
+        const key = `codex/${name}`;
+        if (searchSuccessRecorded.has(key))
+            return;
+        searchSuccessRecorded.add(key);
+        profileUsageQueue = profileUsageQueue
+            .then(() => recordProfileUsage("codex", name, "search_succeeded_at"))
+            .catch((error) => appendProxyJsonLine(proxyLogPath(options.stateRoot), {
+            event: "ccs_proxy_profile_usage_failed",
+            platform: "codex",
+            profile: name,
+            usage_event: "search_succeeded_at",
             error: error instanceof Error ? error.message : String(error),
         }).catch(() => undefined));
     };
@@ -3338,6 +3354,9 @@ async function serveProxy(options) {
                     request_headers: requestHeaders,
                     attempt_records: attemptRecords,
                 });
+                if (isProxySearchPath(requestPath) && status !== null && status >= 200 && status < 300 && finalAction === "passed" && upstream) {
+                    noteSuccessfulSearch(upstream);
+                }
                 if (captureOwner && captureRequest) {
                     try {
                         await writeCaptureRecord(captureOwner, captureRequest, completedAt, {

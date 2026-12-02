@@ -72,8 +72,14 @@ test("ccs exposes route conversion in current, list, and profile views", async (
 
     assert.match(status, /^CODEX:\s+test001\s+https:\/\/test001\.example\.test\s+\S+\s+responses→chat$/m);
     assert.doesNotMatch(status, /^CLAUDE:/m);
-    assert.match(list, /test001\s+CODEX\s+https:\/\/test001\.example\.test.*responses→chat/);
-    assert.match(list, /direct\s+CODEX\s+https:\/\/direct\.example\.test.*off/);
+    assert.match(list, /^CURRENT\s+PROFILE\s+URL\s+KEY\s+API\s+SEARCH\s+ADDED\s+USED\s+SWITCHED/m);
+    assert.match(list, /test001\.example\.test.*responses→chat/);
+    assert.match(list, /direct\.example\.test.*off/);
+    assert.doesNotMatch(list, /https:\/\//);
+    const fullList = await runCcs(["dist/bin/ccs.js", "list", "--full"], home, env);
+    assert.match(fullList, /https:\/\/test001\.example\.test/);
+    assert.match(fullList, /https:\/\/direct\.example\.test/);
+    await assert.rejects(() => runCcs(["dist/bin/ccs.js", "list", "--unknown"], home, env), /usage: ccs list \[--full\]/);
     assert.match(profile, /^conversion:\s+responses→chat$/m);
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -416,9 +422,28 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
         assert.equal(response.status, 200);
         await response.text();
       }
-      assert.deepEqual(requests.slice(-2), [
+      const searchResponse = await fetch(`http://127.0.0.1:${proxyPort}/alpha/search`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ccs-profile": "pool" },
+        body: "{}",
+      });
+      assert.equal(searchResponse.status, 200);
+      await searchResponse.text();
+      let usage;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        try {
+          usage = JSON.parse(await readFile(join(home, ".cache", "codex-tools", "profile-usage.json"), "utf8"));
+        } catch {
+          usage = null;
+        }
+        if (usage?.profiles?.codex?.pool?.search_succeeded_at) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok(Number.isFinite(Date.parse(usage?.profiles?.codex?.pool?.search_succeeded_at)));
+      assert.deepEqual(requests.slice(-3), [
         { url: "/v1/models", authorization: "Bearer codex-token-123456" },
         { url: "/v1/messages/count_tokens", authorization: "Bearer pool-token-123456" },
+        { url: "/alpha/search", authorization: "Bearer codex-token-123456" },
       ]);
     } finally {
       await shutdownProxyRuntime({ codexConfigPath: join(home, ".codex", "config.toml"), listenHost: "127.0.0.1", listenPort: proxyPort, stateRoot }).catch(() => null);
@@ -751,8 +776,8 @@ test("ccs use defaults to the previously used profile, switches on enter, and re
     }), "utf8");
 
     const list = await runCcsDirect(["list"], home);
-    assert.match(list, /test001 .*used 1m ago\s+switched 3d ago/);
-    assert.match(list, /local .*used -\s+switched 10d ago/);
+    assert.match(list, /test001 .*1m ago\s+3d ago/);
+    assert.match(list, /local .*\s-\s+10d ago/);
     const plain = await runCcsDirect(["use"], home);
     assert.match(plain, /run in an interactive terminal to switch/);
     await assert.rejects(() => runCcsDirect(["use", "missing"], home), /profile not found: missing/);
@@ -895,6 +920,8 @@ test("ccs add edits a chosen profile or creates a new one with masked keys", asy
     assert.deepEqual(profiles.profiles.codex.test001, { baseURL: baseUrl, apiKey: secret, routeConversion: { enabled: true } });
     assert.equal(profiles.profiles.claude.test001.apiKey, "test001-key-123456");
     assert.deepEqual(profiles.current, { codex: "test001", claude: "test001" });
+    const usage = JSON.parse(await readFile(join(home, ".cache", "codex-tools", "profile-usage.json"), "utf8"));
+    assert.ok(Number.isFinite(Date.parse(usage.profiles.codex.test001.added_at)));
 
     await runCcsInteractive(["models", "test001"], home, [["Profile platform", `${KEYS.down}${KEYS.enter}`]]);
     assert.equal(requests.at(-1).authorization, "Bearer test001-key-123456");

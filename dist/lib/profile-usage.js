@@ -3,7 +3,7 @@ import { readTextIfExists } from "./fs.js";
 import { codexToolsCacheDir } from "./paths.js";
 import { PLATFORMS } from "./profiles.js";
 import { writeJsonStateAtomic } from "./runtime-log.js";
-const PROFILE_USAGE_EVENTS = ["switched_at", "launched_at", "requested_at"];
+const PROFILE_USAGE_EVENTS = ["added_at", "switched_at", "launched_at", "requested_at", "search_succeeded_at"];
 export function profileUsagePath() {
     return join(codexToolsCacheDir(), "profile-usage.json");
 }

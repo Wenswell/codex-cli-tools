@@ -3590,6 +3590,7 @@ async function serveProxy(options: ProxyOptions): Promise<void> {
   const statusRetryWaits = new Map<string, ProxyStatusRetryWaitEntry>();
   let captureTask: ProxyCaptureTask | null = null;
   const profileUsageWrittenAt = new Map<string, number>();
+  const searchSuccessRecorded = new Set<string>();
   let profileUsageQueue = Promise.resolve();
   const noteProfileRequest = (platform: Platform, name: string): void => {
     const key = `${platform}/${name}`;
@@ -3602,6 +3603,20 @@ async function serveProxy(options: ProxyOptions): Promise<void> {
         event: "ccs_proxy_profile_usage_failed",
         platform,
         profile: name,
+        error: error instanceof Error ? error.message : String(error),
+      }).catch(() => undefined));
+  };
+  const noteSuccessfulSearch = (name: string): void => {
+    const key = `codex/${name}`;
+    if (searchSuccessRecorded.has(key)) return;
+    searchSuccessRecorded.add(key);
+    profileUsageQueue = profileUsageQueue
+      .then(() => recordProfileUsage("codex", name, "search_succeeded_at"))
+      .catch((error: unknown) => appendProxyJsonLine(proxyLogPath(options.stateRoot), {
+        event: "ccs_proxy_profile_usage_failed",
+        platform: "codex",
+        profile: name,
+        usage_event: "search_succeeded_at",
         error: error instanceof Error ? error.message : String(error),
       }).catch(() => undefined));
   };
@@ -4093,6 +4108,9 @@ async function serveProxy(options: ProxyOptions): Promise<void> {
           request_headers: requestHeaders,
           attempt_records: attemptRecords,
         });
+        if (isProxySearchPath(requestPath) && status !== null && status >= 200 && status < 300 && finalAction === "passed" && upstream) {
+          noteSuccessfulSearch(upstream);
+        }
         if (captureOwner && captureRequest) {
           try {
             await writeCaptureRecord(captureOwner, captureRequest, completedAt, {

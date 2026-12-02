@@ -712,6 +712,9 @@ async function addProfile(data, requestedName) {
         profiles: { ...data.profiles, [platform]: { ...profilesOf(data, platform), [name]: profile } },
         current,
     });
+    if (!existing) {
+        await recordProfileUsage(platform, name, "added_at");
+    }
     console.log(`profile saved: ${textGreen(name)}`);
     await printProfileModels(name, profile, false);
 }
@@ -758,6 +761,16 @@ function printProfileSummary(label, name, profile) {
 }
 function formatRouteConversion(profile) {
     return profile.routeConversion?.enabled ? textGreen("responses→chat") : textDim("off");
+}
+function formatProfileUrl(baseURL, full) {
+    if (full)
+        return baseURL;
+    try {
+        return new URL(baseURL).host || baseURL;
+    }
+    catch {
+        return baseURL;
+    }
 }
 async function removeProfile() {
     const data = await readProfiles();
@@ -921,7 +934,11 @@ async function printStatus() {
     printKeyValue("host:", colorHost(formatSystemLabel()), 11);
     printKeyValue("files:", colorPath(formatDisplayPath(profilesPath())), 11);
 }
-async function printProfileList(profiles) {
+function profileListStatusHint(entry, nowMs) {
+    const addedAt = entry?.added_at ? Date.parse(entry.added_at) : null;
+    return textDim(`search ${entry?.search_succeeded_at ? "yes" : "-"} · added ${formatAgo(addedAt, nowMs)}`);
+}
+async function printProfileList(profiles, options) {
     const usage = await readProfileUsage();
     const nowMs = Date.now();
     if (isInteractive()) {
@@ -930,20 +947,21 @@ async function printProfileList(profiles) {
             choices: Object.entries(profilesOf(profiles, platform)).map(([name, profile]) => ({
                 value: name,
                 label: `${currentProfileName(profiles, platform) === name ? "* " : "  "}${name}`,
-                hint: `${colorUrl(profile.baseURL)}  ${formatApiKey(profile.apiKey)}  ${platform === "codex" ? formatRouteConversion(profile) : textDim("-")}  ${profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs)}`,
+                hint: `${colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl))}  ${formatApiKey(profile.apiKey)}  ${platform === "codex" ? formatRouteConversion(profile) : textDim("-")}  ${profileListStatusHint(usage[platform]?.[name], nowMs)}  ${profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs)}`,
             })),
         })), { browse: true });
         return;
     }
     const columns = [
-        { key: "marker", title: "" },
-        { key: "name", title: "" },
-        { key: "platform", title: "" },
-        { key: "url", title: "" },
-        { key: "key", title: "" },
-        { key: "conversion", title: "" },
-        { key: "used", title: "" },
-        { key: "switched", title: "" },
+        { key: "marker", title: "CURRENT" },
+        { key: "name", title: "PROFILE" },
+        { key: "url", title: "URL", flex: true, shrinkPriority: 20 },
+        { key: "key", title: "KEY", shrinkPriority: 10 },
+        { key: "conversion", title: "API", shrinkPriority: 30 },
+        { key: "search", title: "SEARCH", shrinkPriority: 40 },
+        { key: "added", title: "ADDED", shrinkPriority: 50 },
+        { key: "used", title: "USED", shrinkPriority: 50 },
+        { key: "switched", title: "SWITCHED", shrinkPriority: 50 },
     ];
     for (const platform of PLATFORMS) {
         console.log(colorPlatform(platform));
@@ -953,15 +971,23 @@ async function printProfileList(profiles) {
             return {
                 marker: currentProfileName(profiles, platform) === name ? textGreen("*") : "",
                 name: colorName(name),
-                platform: colorPlatform(platform),
-                url: colorUrl(profile.baseURL),
+                url: colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)),
                 key: profile.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
                 conversion: platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
-                used: textDim(`used ${formatAgo(profileLastUsedMs(entry), nowMs)}`),
-                switched: textDim(`switched ${formatAgo(switchedAt ? Date.parse(switchedAt) : null, nowMs)}`),
+                search: entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
+                added: textDim(formatAgo(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
+                used: textDim(formatAgo(profileLastUsedMs(entry), nowMs)),
+                switched: textDim(formatAgo(switchedAt ? Date.parse(switchedAt) : null, nowMs)),
             };
         }));
     }
+}
+function parseProfileListOptions(args) {
+    if (args.length === 0)
+        return { fullUrl: false };
+    if (args.length === 1 && args[0] === "--full")
+        return { fullUrl: true };
+    throw new Error("usage: ccs list [--full]");
 }
 function buildModelsUrl(baseURL) {
     const value = baseURL.trim();
@@ -1135,7 +1161,7 @@ function usageLines() {
         "  ccs proxy [--history N]              # show proxy status",
         "  ccs proxy [watch|reroute|cancel|capture|search|compact|config|install|restart|restore|serve] # manage proxy state and runtime",
         "  ccs use [NAME]                       # switch to a profile",
-        "  ccs list | l                         # list profiles",
+        "  ccs list [--full] | l [--full]       # list profiles",
         "  ccs config                           # create or update profiles.json, config.toml, and AGENTS.md from the templates",
         "  ccs sync [user@host]                 # pull or push profiles.json with another device over ssh",
         "  ccs add [NAME]                       # create or edit a profile; save after entering its values",
@@ -1228,8 +1254,7 @@ export async function runCcs(argv) {
         return;
     }
     if (command === "list" || command === "l") {
-        assertExactArgs(args, "list", 0);
-        await printProfileList(profiles);
+        await printProfileList(profiles, parseProfileListOptions(args));
         return;
     }
     if (command === "models") {
