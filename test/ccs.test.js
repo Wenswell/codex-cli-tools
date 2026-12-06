@@ -72,7 +72,7 @@ test("ccs exposes route conversion in current, list, and profile views", async (
 
     assert.match(status, /^CODEX:\s+test001\s+https:\/\/test001\.example\.test\s+\S+\s+responses→chat$/m);
     assert.doesNotMatch(status, /^CLAUDE:/m);
-    assert.match(list, /^CURRENT\s+PROFILE\s+URL\s+KEY\s+API\s+SEARCH\s+ADDED\s+USED\s+SWITCHED/m);
+    assert.match(list, /^CUR\s+PROFILE\s+URL\s+KEY\s+API\s+SEARCH\s+ADDED\s+USED\s+SWITCHED/m);
     assert.match(list, /test001\.example\.test.*responses→chat/);
     assert.match(list, /direct\.example\.test.*off/);
     assert.doesNotMatch(list, /https:\/\//);
@@ -115,19 +115,59 @@ test("ccs list aligns interactive columns and uses compact profile ages", async 
     const interactive = await runCcsInteractive(["list"], home, [
       ["PROFILE", KEYS.enter],
     ]);
-    assert.match(interactive.output, /PROFILE\s+URL\s+KEY\s+API\s+SEARCH\s+ADDED\s+USED\s+SWITCHED/);
+    assert.match(interactive.output, /SEL\s+CUR\s+PROFILE\s+URL\s+KEY\s+API\s+SEARCH\s+ADDED\s+USED\s+SWITCHED/);
+    assert.match(interactive.output, /CODEX · short/);
     assert.match(interactive.output, /5min/);
     assert.match(interactive.output, /3day/);
     assert.match(interactive.output, /1hr/);
     assert.match(interactive.output, /\n[\s\S]*longer\s+gateway\.example\.test/);
     const headerLine = interactive.output.slice(0, interactive.output.lastIndexOf("URL")).split("\n").at(-1);
     const rowLine = interactive.output.slice(0, interactive.output.lastIndexOf("api.example.test")).split("\n").at(-1);
+    assert.equal(headerLine.indexOf("SEL"), rowLine.indexOf("❯"));
+    assert.equal(headerLine.indexOf("CUR"), rowLine.indexOf("*"));
+    assert.equal(headerLine.indexOf("PROFILE"), rowLine.indexOf("short"));
     assert.equal(headerLine.indexOf("URL"), rowLine.indexOf("api.example.test"));
 
     const plain = await runCcsDirect(["list"], home);
     assert.match(plain, /5min/);
     assert.match(plain, /3day/);
     assert.match(plain, /1hr/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ccs list sorts by used, switched, and added timestamps with empty values last", async () => {
+  const profiles = Object.fromEntries([
+    "empty_all", "empty_added", "empty_switched", "added_old", "added_new", "switched_old", "switched_new", "used_old", "used_new",
+  ].map((name) => [name, { baseURL: `https://${name}.example.test`, apiKey: `${name}-key` }]));
+  const home = await writeProfiles({ profiles: { codex: profiles }, current: {} });
+  const usageDir = join(home, ".cache", "codex-tools");
+  await mkdir(usageDir, { recursive: true });
+  const ago = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
+  await writeFile(join(usageDir, "profile-usage.json"), JSON.stringify({
+    version: 2,
+    profiles: {
+      codex: {
+        used_new: { requested_at: ago(1), switched_at: ago(30), added_at: ago(40) },
+        used_old: { launched_at: ago(2), switched_at: ago(1), added_at: ago(3) },
+        switched_old: { requested_at: ago(3), switched_at: ago(2), added_at: ago(5) },
+        switched_new: { requested_at: ago(3), switched_at: ago(1), added_at: ago(10) },
+        added_old: { launched_at: ago(4), switched_at: ago(5), added_at: ago(8) },
+        added_new: { launched_at: ago(4), switched_at: ago(5), added_at: ago(1) },
+        empty_switched: { switched_at: ago(1), added_at: ago(2) },
+        empty_added: { added_at: ago(1) },
+      },
+    },
+  }));
+  const expected = ["used_new", "used_old", "switched_new", "switched_old", "added_new", "added_old", "empty_switched", "empty_added", "empty_all"];
+  try {
+    const plain = await runCcsDirect(["list"], home);
+    const ordered = (output) => [...expected].sort((left, right) => output.indexOf(left) - output.indexOf(right));
+    assert.deepEqual(ordered(plain), expected);
+
+    const interactive = await runCcsInteractive(["list"], home, [["SEL CUR PROFILE", KEYS.enter]]);
+    assert.deepEqual(ordered(interactive.output), expected);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -873,7 +913,8 @@ test("profile tabs browse and remove only the selected platform", async () => {
       ["claude.example.test", KEYS.left],
       ["codex.example.test", KEYS.enter],
     ]);
-    assert.doesNotMatch(list.output.slice(0, list.output.indexOf("[CLAUDE]")), /claude.example.test/);
+    const firstRender = list.output.slice(0, list.output.indexOf("? Profiles", list.output.indexOf("? Profiles") + 1));
+    assert.doesNotMatch(firstRender, /claude.example.test/);
     assert.equal(await readFile(file, "utf8"), before);
     const plain = await runCcsDirect(["list"], home);
     assert.match(plain, /^CODEX\n[\s\S]*test001[\s\S]*\nCLAUDE\n[\s\S]*test001/m);

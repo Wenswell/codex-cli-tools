@@ -195,6 +195,7 @@ function choiceLines<T>(
   size: number,
   marker: (choice: Choice<T>, index: number) => string,
   minimumLabelWidth = 0,
+  selectionWidth = 1,
 ): string[] {
   const lines: string[] = [];
   const labelWidth = Math.max(minimumLabelWidth, ...choices.map((choice) => visibleLength(choice.label)));
@@ -207,7 +208,7 @@ function choiceLines<T>(
     const detail = choice.disabled ? `(${choice.disabled})` : choice.hint;
     // A hint that carries its own styling is printed as is.
     const styledDetail = detail && stripAnsi(detail) === detail ? textDim(detail) : detail;
-    lines.push(`${focused ? textCyan("❯") : " "} ${marker(choice, index)}${label}${styledDetail ? `  ${styledDetail}` : ""}`);
+    lines.push(`${focused ? textCyan("❯") : " "}${" ".repeat(selectionWidth)}${marker(choice, index)}${label}${styledDetail ? `  ${styledDetail}` : ""}`);
   }
   const below = choices.length - offset - size;
   if (below > 0) lines.push(textDim(`  ↓ ${below} more`));
@@ -253,7 +254,7 @@ export function select<T>(
 
 export function selectTabs<T>(
   message: string,
-  tabs: { label: string; choices: Choice<T>[]; header?: { label: string; hint: string } }[],
+  tabs: { label: string; choices: Choice<T>[]; header?: { label: string; hint: string; selectionTitle?: string } }[],
   options: { default?: T; browse?: boolean } = {},
 ): Promise<{ tab: number; value: T | null }> {
   let tab = 0;
@@ -274,11 +275,12 @@ export function selectTabs<T>(
         header ? visibleLength(header.label) : 0,
         ...choices.map((choice) => visibleLength(choice.label)),
       );
+      const selectionWidth = header?.selectionTitle ? visibleLength(header.selectionTitle) : 1;
       return { lines: [
         promptHeader(message, `←→ platform · ↑↓ move · enter ${options.browse ? "close" : "select"} · esc cancel`),
         tabs.map((item, index) => index === tab ? textBold(`[${item.label}]`) : textDim(item.label)).join("  "),
-        ...(header ? [`  ${padVisibleRight(header.label, labelWidth)}  ${header.hint}`] : []),
-        ...(choices.length ? choiceLines(choices, focuses[tab], offset, size, () => "", labelWidth) : [textDim("  no profiles")]),
+        ...(header ? [`${header.selectionTitle ? `${padVisibleRight(header.selectionTitle, selectionWidth)} ` : "  "}${padVisibleRight(header.label, labelWidth)}  ${header.hint}`] : []),
+        ...(choices.length ? choiceLines(choices, focuses[tab], offset, size, () => "", labelWidth, selectionWidth) : [textDim("  no profiles")]),
       ] };
     },
     onKey: (key) => {

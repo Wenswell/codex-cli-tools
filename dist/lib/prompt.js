@@ -164,7 +164,7 @@ function moveFocus(choices, focus, step) {
 function promptHeader(message, keys) {
     return `${textCyan("?")} ${textBold(message)} ${textDim(keys)}`;
 }
-function choiceLines(choices, focus, offset, size, marker, minimumLabelWidth = 0) {
+function choiceLines(choices, focus, offset, size, marker, minimumLabelWidth = 0, selectionWidth = 1) {
     const lines = [];
     const labelWidth = Math.max(minimumLabelWidth, ...choices.map((choice) => visibleLength(choice.label)));
     if (offset > 0)
@@ -177,7 +177,7 @@ function choiceLines(choices, focus, offset, size, marker, minimumLabelWidth = 0
         const detail = choice.disabled ? `(${choice.disabled})` : choice.hint;
         // A hint that carries its own styling is printed as is.
         const styledDetail = detail && stripAnsi(detail) === detail ? textDim(detail) : detail;
-        lines.push(`${focused ? textCyan("❯") : " "} ${marker(choice, index)}${label}${styledDetail ? `  ${styledDetail}` : ""}`);
+        lines.push(`${focused ? textCyan("❯") : " "}${" ".repeat(selectionWidth)}${marker(choice, index)}${label}${styledDetail ? `  ${styledDetail}` : ""}`);
     }
     const below = choices.length - offset - size;
     if (below > 0)
@@ -234,11 +234,12 @@ export function selectTabs(message, tabs, options = {}) {
             offset = scrollOffset(offset, Math.max(0, focuses[tab]), size, choices.length);
             const header = tabs[tab].header;
             const labelWidth = Math.max(header ? visibleLength(header.label) : 0, ...choices.map((choice) => visibleLength(choice.label)));
+            const selectionWidth = header?.selectionTitle ? visibleLength(header.selectionTitle) : 1;
             return { lines: [
                     promptHeader(message, `←→ platform · ↑↓ move · enter ${options.browse ? "close" : "select"} · esc cancel`),
                     tabs.map((item, index) => index === tab ? textBold(`[${item.label}]`) : textDim(item.label)).join("  "),
-                    ...(header ? [`  ${padVisibleRight(header.label, labelWidth)}  ${header.hint}`] : []),
-                    ...(choices.length ? choiceLines(choices, focuses[tab], offset, size, () => "", labelWidth) : [textDim("  no profiles")]),
+                    ...(header ? [`${header.selectionTitle ? `${padVisibleRight(header.selectionTitle, selectionWidth)} ` : "  "}${padVisibleRight(header.label, labelWidth)}  ${header.hint}`] : []),
+                    ...(choices.length ? choiceLines(choices, focuses[tab], offset, size, () => "", labelWidth, selectionWidth) : [textDim("  no profiles")]),
                 ] };
         },
         onKey: (key) => {

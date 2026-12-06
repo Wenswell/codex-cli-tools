@@ -1125,12 +1125,31 @@ function formatProfileListHint(values: string[], widths: number[]): string {
   return values.map((value, index) => padVisibleRight(value, widths[index])).join("  ");
 }
 
+function compareProfileListTimes(left: number | null, right: number | null): number {
+  if (left === null) return right === null ? 0 : 1;
+  if (right === null) return -1;
+  return right - left;
+}
+
+function sortProfileEntries(
+  entries: [string, Profile][],
+  usage: Record<string, ProfileUsageEntry> | undefined,
+): [string, Profile][] {
+  return entries.sort(([leftName], [rightName]) => {
+    const left = usage?.[leftName];
+    const right = usage?.[rightName];
+    return compareProfileListTimes(profileLastUsedMs(left), profileLastUsedMs(right))
+      || compareProfileListTimes(left?.switched_at ? Date.parse(left.switched_at) : null, right?.switched_at ? Date.parse(right.switched_at) : null)
+      || compareProfileListTimes(left?.added_at ? Date.parse(left.added_at) : null, right?.added_at ? Date.parse(right.added_at) : null);
+  });
+}
+
 async function printProfileList(profiles: ProfilesFile, options: ProfileListOptions): Promise<void> {
   const usage = await readProfileUsage();
   const nowMs = Date.now();
   if (isInteractive()) {
     await selectTabs("Profiles", PLATFORMS.map((platform) => {
-      const entries = Object.entries(profilesOf(profiles, platform));
+      const entries = sortProfileEntries(Object.entries(profilesOf(profiles, platform)), usage[platform]);
       const rows = entries.map(([name, profile]) => {
         const entry = usage[platform]?.[name];
         return {
@@ -1152,11 +1171,11 @@ async function printProfileList(profiles: ProfilesFile, options: ProfileListOpti
         ...rows.map((row) => visibleLength(row.values[index])),
       ));
       return {
-        label: colorPlatform(platform),
-        header: { label: "CURRENT PROFILE", hint: formatProfileListHint(PROFILE_LIST_HINT_TITLES, widths) },
+        label: `${colorPlatform(platform)} · ${colorName(currentProfileName(profiles, platform) ?? "-")}`,
+        header: { selectionTitle: "SEL", label: "CUR PROFILE", hint: formatProfileListHint(PROFILE_LIST_HINT_TITLES, widths) },
         choices: rows.map((row) => ({
           value: row.name,
-          label: `${row.current ? "*" : " "}  ${row.name}`,
+          label: `${row.current ? "*" : " "}   ${row.name}`,
           hint: formatProfileListHint(row.values, widths),
         })),
       };
@@ -1165,7 +1184,7 @@ async function printProfileList(profiles: ProfilesFile, options: ProfileListOpti
   }
 
   const columns: TableColumn[] = [
-    { key: "marker", title: "CURRENT" },
+    { key: "marker", title: "CUR" },
     { key: "name", title: "PROFILE" },
     { key: "url", title: "URL", flex: true, shrinkPriority: 20 },
     { key: "key", title: "KEY", shrinkPriority: 10 },
@@ -1177,7 +1196,7 @@ async function printProfileList(profiles: ProfilesFile, options: ProfileListOpti
   ];
   for (const platform of PLATFORMS) {
     console.log(colorPlatform(platform));
-    printTable(columns, Object.entries(profilesOf(profiles, platform)).map(([name, profile]) => {
+    printTable(columns, sortProfileEntries(Object.entries(profilesOf(profiles, platform)), usage[platform]).map(([name, profile]) => {
       const entry = usage[platform]?.[name];
       const switchedAt = entry?.switched_at;
       return {

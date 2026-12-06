@@ -67,6 +67,9 @@ success, and added/used/switched times. URLs show only the host by default;
 `ccs list --full` shows the complete URL. Interactive profile rows include
 column headings and align values to their column widths. Profile list times use
 compact values such as `5min` and `3day`, with `-` for missing timestamps.
+Profiles sort by USED, SWITCHED, then ADDED, newest first; empty values sort
+after timestamps within each field. Interactive tabs show each platform's current
+profile, with separate `SEL` focus and `CUR` current-profile columns.
 
 `ccs models [PROFILE]` reads the model list from the selected profile's `v1/models` endpoint and prints `model`, `owned_by`, and `created` columns. With no name it uses the current Codex profile. A name shared by both platforms opens a platform prompt and requires a terminal. The request sends the profile API key as `Authorization: Bearer` and resolves the endpoint from its `baseURL`.
 
