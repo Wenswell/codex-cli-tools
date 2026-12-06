@@ -194,9 +194,10 @@ function choiceLines<T>(
   offset: number,
   size: number,
   marker: (choice: Choice<T>, index: number) => string,
+  minimumLabelWidth = 0,
 ): string[] {
   const lines: string[] = [];
-  const labelWidth = Math.max(...choices.map((choice) => visibleLength(choice.label)));
+  const labelWidth = Math.max(minimumLabelWidth, ...choices.map((choice) => visibleLength(choice.label)));
   if (offset > 0) lines.push(textDim(`  ↑ ${offset} more`));
   for (let index = offset; index < Math.min(choices.length, offset + size); index += 1) {
     const choice = choices[index];
@@ -252,7 +253,7 @@ export function select<T>(
 
 export function selectTabs<T>(
   message: string,
-  tabs: { label: string; choices: Choice<T>[] }[],
+  tabs: { label: string; choices: Choice<T>[]; header?: { label: string; hint: string } }[],
   options: { default?: T; browse?: boolean } = {},
 ): Promise<{ tab: number; value: T | null }> {
   let tab = 0;
@@ -268,10 +269,16 @@ export function selectTabs<T>(
       const { choices } = tabs[tab];
       const size = visibleChoiceCount(choices.length);
       offset = scrollOffset(offset, Math.max(0, focuses[tab]), size, choices.length);
+      const header = tabs[tab].header;
+      const labelWidth = Math.max(
+        header ? visibleLength(header.label) : 0,
+        ...choices.map((choice) => visibleLength(choice.label)),
+      );
       return { lines: [
         promptHeader(message, `←→ platform · ↑↓ move · enter ${options.browse ? "close" : "select"} · esc cancel`),
         tabs.map((item, index) => index === tab ? textBold(`[${item.label}]`) : textDim(item.label)).join("  "),
-        ...(choices.length ? choiceLines(choices, focuses[tab], offset, size, () => "") : [textDim("  no profiles")]),
+        ...(header ? [`  ${padVisibleRight(header.label, labelWidth)}  ${header.hint}`] : []),
+        ...(choices.length ? choiceLines(choices, focuses[tab], offset, size, () => "", labelWidth) : [textDim("  no profiles")]),
       ] };
     },
     onKey: (key) => {

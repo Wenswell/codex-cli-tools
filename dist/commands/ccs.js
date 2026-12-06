@@ -13,7 +13,7 @@ import { formatAgo, profileLastUsedMs, readProfileUsage, recordProfileUsage } fr
 import { formatShortcut, input, isInteractive, multiSelect, readShortcutKey, select, selectTabs } from "../lib/prompt.js";
 import { parseSyncTarget, readRemoteProfiles, readSyncHosts, recordSyncHost, syncTargetError, writeRemoteProfiles, } from "../lib/remote-sync.js";
 import { setUsageCommand } from "../lib/usage.js";
-import { maskSecret, textBlue, textBold, textDim, textGreen, textRed, textYellow, truncateVisible, } from "../lib/text.js";
+import { maskSecret, textBlue, textBold, textDim, textGreen, textRed, textYellow, padVisibleRight, truncateVisible, visibleLength, } from "../lib/text.js";
 import { colorHost, colorName, colorPath, colorUrl, printKeyValue, } from "../lib/output.js";
 import { runCcsStats } from "./ccs-stats.js";
 import { ensureProxyRunning, proxyStateExists, readProxyState, resolveProxyOptions as proxyOptions, resolveProxySwitchBaseUrl, runProxyCommand } from "./ccs-proxy.js";
@@ -934,22 +934,52 @@ async function printStatus() {
     printKeyValue("host:", colorHost(formatSystemLabel()), 11);
     printKeyValue("files:", colorPath(formatDisplayPath(profilesPath())), 11);
 }
-function profileListStatusHint(entry, nowMs) {
-    const addedAt = entry?.added_at ? Date.parse(entry.added_at) : null;
-    return textDim(`search ${entry?.search_succeeded_at ? "yes" : "-"} · added ${formatAgo(addedAt, nowMs)}`);
+function formatProfileListAge(ms, nowMs) {
+    if (ms === null)
+        return "-";
+    const elapsed = Math.max(0, nowMs - ms);
+    if (elapsed < 60_000)
+        return "now";
+    const [unit, size] = elapsed >= 86_400_000 ? ["day", 86_400_000] : elapsed >= 3_600_000 ? ["hr", 3_600_000] : ["min", 60_000];
+    return `${Math.floor(elapsed / size)}${unit}`;
+}
+const PROFILE_LIST_HINT_TITLES = ["URL", "KEY", "API", "SEARCH", "ADDED", "USED", "SWITCHED"];
+function formatProfileListHint(values, widths) {
+    return values.map((value, index) => padVisibleRight(value, widths[index])).join("  ");
 }
 async function printProfileList(profiles, options) {
     const usage = await readProfileUsage();
     const nowMs = Date.now();
     if (isInteractive()) {
-        await selectTabs("Profiles", PLATFORMS.map((platform) => ({
-            label: colorPlatform(platform),
-            choices: Object.entries(profilesOf(profiles, platform)).map(([name, profile]) => ({
-                value: name,
-                label: `${currentProfileName(profiles, platform) === name ? "* " : "  "}${name}`,
-                hint: `${colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl))}  ${formatApiKey(profile.apiKey)}  ${platform === "codex" ? formatRouteConversion(profile) : textDim("-")}  ${profileListStatusHint(usage[platform]?.[name], nowMs)}  ${profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs)}`,
-            })),
-        })), { browse: true });
+        await selectTabs("Profiles", PLATFORMS.map((platform) => {
+            const entries = Object.entries(profilesOf(profiles, platform));
+            const rows = entries.map(([name, profile]) => {
+                const entry = usage[platform]?.[name];
+                return {
+                    name,
+                    current: currentProfileName(profiles, platform) === name,
+                    values: [
+                        colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)),
+                        profile.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
+                        platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
+                        entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
+                        textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
+                        textDim(formatProfileListAge(profileLastUsedMs(entry), nowMs)),
+                        textDim(formatProfileListAge(entry?.switched_at ? Date.parse(entry.switched_at) : null, nowMs)),
+                    ],
+                };
+            });
+            const widths = PROFILE_LIST_HINT_TITLES.map((title, index) => Math.max(visibleLength(title), ...rows.map((row) => visibleLength(row.values[index]))));
+            return {
+                label: colorPlatform(platform),
+                header: { label: "CURRENT PROFILE", hint: formatProfileListHint(PROFILE_LIST_HINT_TITLES, widths) },
+                choices: rows.map((row) => ({
+                    value: row.name,
+                    label: `${row.current ? "*" : " "}  ${row.name}`,
+                    hint: formatProfileListHint(row.values, widths),
+                })),
+            };
+        }), { browse: true });
         return;
     }
     const columns = [
@@ -975,9 +1005,9 @@ async function printProfileList(profiles, options) {
                 key: profile.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
                 conversion: platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
                 search: entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
-                added: textDim(formatAgo(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
-                used: textDim(formatAgo(profileLastUsedMs(entry), nowMs)),
-                switched: textDim(formatAgo(switchedAt ? Date.parse(switchedAt) : null, nowMs)),
+                added: textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
+                used: textDim(formatProfileListAge(profileLastUsedMs(entry), nowMs)),
+                switched: textDim(formatProfileListAge(switchedAt ? Date.parse(switchedAt) : null, nowMs)),
             };
         }));
     }

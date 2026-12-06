@@ -86,6 +86,53 @@ test("ccs exposes route conversion in current, list, and profile views", async (
   }
 });
 
+test("ccs list aligns interactive columns and uses compact profile ages", async () => {
+  const home = await writeProfiles({
+    profiles: {
+      codex: {
+        short: { baseURL: "https://api.example.test", apiKey: "short-key" },
+        longer: { baseURL: "https://gateway.example.test", apiKey: "longer-key" },
+      },
+    },
+    current: { codex: "short" },
+  });
+  const usageDir = join(home, ".cache", "codex-tools");
+  await mkdir(usageDir, { recursive: true });
+  const now = Date.now();
+  await writeFile(join(usageDir, "profile-usage.json"), JSON.stringify({
+    version: 2,
+    profiles: {
+      codex: {
+        short: {
+          added_at: new Date(now - 5 * 60_000).toISOString(),
+          launched_at: new Date(now - 3 * 86_400_000).toISOString(),
+          switched_at: new Date(now - 60 * 60_000).toISOString(),
+        },
+      },
+    },
+  }));
+  try {
+    const interactive = await runCcsInteractive(["list"], home, [
+      ["PROFILE", KEYS.enter],
+    ]);
+    assert.match(interactive.output, /PROFILE\s+URL\s+KEY\s+API\s+SEARCH\s+ADDED\s+USED\s+SWITCHED/);
+    assert.match(interactive.output, /5min/);
+    assert.match(interactive.output, /3day/);
+    assert.match(interactive.output, /1hr/);
+    assert.match(interactive.output, /\n[\s\S]*longer\s+gateway\.example\.test/);
+    const headerLine = interactive.output.slice(0, interactive.output.lastIndexOf("URL")).split("\n").at(-1);
+    const rowLine = interactive.output.slice(0, interactive.output.lastIndexOf("api.example.test")).split("\n").at(-1);
+    assert.equal(headerLine.indexOf("URL"), rowLine.indexOf("api.example.test"));
+
+    const plain = await runCcsDirect(["list"], home);
+    assert.match(plain, /5min/);
+    assert.match(plain, /3day/);
+    assert.match(plain, /1hr/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("ccs config creates missing files and imports the current Codex provider", async () => {
   const home = await mkdtemp(join(tmpdir(), "ccs-config-home-"));
   try {
@@ -776,8 +823,8 @@ test("ccs use defaults to the previously used profile, switches on enter, and re
     }), "utf8");
 
     const list = await runCcsDirect(["list"], home);
-    assert.match(list, /test001 .*1m ago\s+3d ago/);
-    assert.match(list, /local .*\s-\s+10d ago/);
+    assert.match(list, /test001 .*1min\s+3day/);
+    assert.match(list, /local .*\s-\s+10day/);
     const plain = await runCcsDirect(["use"], home);
     assert.match(plain, /run in an interactive terminal to switch/);
     await assert.rejects(() => runCcsDirect(["use", "missing"], home), /profile not found: missing/);
