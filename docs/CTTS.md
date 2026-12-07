@@ -39,3 +39,21 @@ Requests send the model in the `model` header and include `text`,
 prosody with speed `1`, volume `0`, and loudness normalization enabled. The
 request timeout is 120 seconds. The command saves Fish's binary audio response
 directly; it does not run the douyin-content post-processing pipeline.
+
+## Request records
+
+After confirmation, each API call appends `started` and terminal events to the
+bounded private JSONL log at
+`~/.cache/codex-tools/ctts/requests.jsonl` (or
+`${XDG_CACHE_HOME}/codex-tools/ctts/requests.jsonl`). Events store the endpoint,
+model, reference name and ID, text SHA-256 and character count, outcome, duration,
+HTTP status, output path and byte count. They exclude text, API keys, response
+bodies, and audio bytes.
+
+The same request ID identifies private diagnostics under
+`~/.cache/codex-tools/ctts/raw/<request_id>/`. `request.json` stores the request
+body, including the text and reference ID, with the authorization header
+redacted. `response.json` stores sanitized response headers and either audio
+byte count and SHA-256 or the sanitized API error body. `error.json` stores
+normalized transport and cancellation errors. Directories use mode `0700` and
+files use mode `0600`.
