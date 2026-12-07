@@ -48,6 +48,7 @@ const CCS_PROXY_COMMANDS = new Set([
 ]);
 const TOOL_COMMANDS: Record<string, Set<string>> = {
   cimg: new Set(["config", "version", "-v", "help", "-h", "--help"]),
+  ctts: new Set(["config", "reference", "version", "-v", "help", "-h", "--help"]),
   clvm: new Set(["monitor", "config", "setup", "sync", "version", "-v", "help", "-h", "--help"]),
   senv: new Set(["version", "-v", "help", "-h", "--help"]),
   "codex-rename": new Set(["version", "-v", "help", "-h", "--help"]),

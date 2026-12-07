@@ -56,6 +56,7 @@ export function parseProfiles(text, label = "profiles.json") {
         assertProxyRoute(profiles.proxy?.search, "search");
         assertProxyRoute(profiles.proxy?.compact, "compact");
         assertCimgConfig(profiles.cimg);
+        assertCttsConfig(profiles.ctts);
         return profiles;
     }
     catch (error) {
@@ -120,6 +121,47 @@ function assertCimgConfig(value) {
         if (val !== undefined && (typeof val !== "string" || !val.trim())) {
             throw new Error(`invalid profiles.json: cimg.${key} must be a non-empty string`);
         }
+    }
+}
+function assertCttsConfig(value) {
+    if (value === undefined) {
+        return;
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("invalid profiles.json: ctts must be an object");
+    }
+    const config = value;
+    const allowedKeys = new Set(["apiUrl", "apiKey", "model", "references", "defaultReference"]);
+    for (const [key, item] of Object.entries(config)) {
+        if (!allowedKeys.has(key)) {
+            throw new Error(`invalid profiles.json: ctts has unknown key: ${key}`);
+        }
+        if (["apiUrl", "apiKey", "model", "defaultReference"].includes(key)
+            && (typeof item !== "string" || !item.trim())) {
+            throw new Error(`invalid profiles.json: ctts.${key} must be a non-empty string`);
+        }
+    }
+    if (config.references !== undefined) {
+        if (!config.references || typeof config.references !== "object" || Array.isArray(config.references)) {
+            throw new Error("invalid profiles.json: ctts.references must be an object of names and reference IDs");
+        }
+        const ids = new Set();
+        for (const [name, id] of Object.entries(config.references)) {
+            if (!name.trim() || name !== name.trim()) {
+                throw new Error("invalid profiles.json: ctts reference names must be non-empty and trimmed");
+            }
+            if (typeof id !== "string" || !id.trim() || id !== id.trim()) {
+                throw new Error(`invalid profiles.json: ctts reference ${name} must have a non-empty trimmed ID`);
+            }
+            if (ids.has(id)) {
+                throw new Error(`invalid profiles.json: ctts reference ID must have one name: ${id}`);
+            }
+            ids.add(id);
+        }
+    }
+    if (config.defaultReference !== undefined
+        && (!config.references || !Object.hasOwn(config.references, config.defaultReference))) {
+        throw new Error("invalid profiles.json: ctts.defaultReference must name a configured reference");
     }
 }
 export async function writeProfiles(profiles) {

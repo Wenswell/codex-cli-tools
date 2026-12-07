@@ -12,7 +12,7 @@ This directory owns detailed operation guides and implementation contracts.
 | [Wrappers](./WRAPPERS.md) | cx, cxx, cxxs, ccx, and ccxs |
 | [CCS](./CCS.md) | Provider profiles, configuration sync, proxy setup and operation |
 | [Images](./CIMG.md) | cimg usage |
-| [TTS](./TTS.md) | Fish Audio speech synthesis |
+| [ctts](./CTTS.md) | Fish Audio speech synthesis |
 | [Network](./CLVM.md) | clvm setup, sync, and monitoring |
 | [Environment](./SENV.md) | senv configuration |
 | [Sessions](./CODEX_RENAME.md) | Session titles and working directory maintenance |
