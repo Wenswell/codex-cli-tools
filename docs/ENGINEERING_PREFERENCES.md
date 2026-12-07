@@ -42,6 +42,10 @@ in the command-specific specifications.
 
 ## Runtime Logging
 
+- Every new third-party or external API integration must include per-request
+  lifecycle logging and request/response capture. Keep normalized request facts
+  in bounded JSONL; keep sensitive payloads in documented private archives with
+  redaction and explicit capture and retention rules.
 - Runtime records store normalized operational facts by default. High-sensitivity payloads such as connection snapshots, prompts, responses, API keys, environment values, domains, IPs, process names, rules, and node routes require an explicit raw debug surface.
 - Raw debug surfaces use opt-in configuration, private file permissions, content-addressed files, redaction, payload-size limits, file-count limits, and total-byte limits.
 - State files keep the latest inspectable snapshot and use atomic writes. History files use bounded JSONL and append records only when they add new runtime information.
