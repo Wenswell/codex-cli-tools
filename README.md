@@ -31,6 +31,7 @@ installation and background proxy updates.
 | `ccx` / `ccxs` | Start or resume Claude Code | [Wrappers](docs/WRAPPERS.md#ccx--ccxs) |
 | `ccs` | Provider profiles and local proxy | [CCS](docs/CCS.md) |
 | `cimg` | Generate and edit images | [Images](docs/CIMG.md) |
+| `tts` | Generate speech audio | [TTS](docs/TTS.md) |
 | `clvm` | Inspect and monitor network connections | [Network](docs/CLVM.md) |
 | `senv` | Manage shell environment configuration | [Environment](docs/SENV.md) |
 | `codex-rename` | Maintain Codex session titles and paths | [Sessions](docs/CODEX_RENAME.md) |
