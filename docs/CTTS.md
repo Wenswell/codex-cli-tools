@@ -8,16 +8,17 @@ The default API address is `https://api.fish.audio`; the default model is
 Run `ctts config` to set the API address, API key, model, and default reference.
 The API key is masked during entry and stored in the private profiles file.
 
-Every reference ID must have a unique name. Add references with
-`ctts reference add ID [NAME]`; in a terminal, the command asks for a name when
-one is omitted. Press Enter to use the ID's first four characters followed by
-its last two. Outside a terminal, the generated name is saved automatically.
-Choose the default reference in `ctts config`. Remove a reference with
-`ctts reference remove NAME|ID`, then type exact `yes`.
+Every reference ID must have a unique name. Run `ctts reference` to open the
+interactive voice manager, which lists configured references and lets you add,
+remove, or set the default. Adding asks for the reference ID, then a name; leave
+the name blank to use the ID's first four characters followed by its last two.
+Removing asks for exact `yes`. The default can also be selected in
+`ctts config`. Without a terminal, the manager prints the current references
+and writes nothing.
 
 ```bash
 ctts
-ctts reference add 8f30a29c6e studio
+ctts reference
 ctts config
 ctts -t "Hello there"
 ctts -t "Hello there" -r studio

@@ -38,7 +38,9 @@ export async function runCtts(argv, overrides = {}) {
         return;
     }
     if (argv[0] === "reference") {
-        await runReferenceCommand(argv.slice(1), dependencies);
+        if (argv.length !== 1)
+            throw new Error("usage: ctts reference");
+        await runReferenceManager(dependencies);
         return;
     }
     const profiles = await dependencies.profiles();
@@ -176,7 +178,7 @@ export function resolveReference(config, selection) {
     const matchingName = Object.keys(config.references).find((name) => config.references[name] === selection);
     if (matchingName)
         return { name: matchingName, id: selection };
-    throw new Error(`reference is not configured: ${selection}; add it with ctts reference add <ID> [NAME]`);
+    throw new Error(`reference is not configured: ${selection}; add it with ctts reference`);
 }
 export function referenceNameFromId(id) {
     return `${id.slice(0, 4)}${id.slice(-2)}`;
@@ -234,68 +236,118 @@ export async function runCttsConfig(profiles, writeProfilesImpl = writeProfiles)
     console.log(`\nctts configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
     printStatus(nextProfiles);
 }
-async function runReferenceCommand(argv, dependencies) {
-    const [action, value, name, ...rest] = argv;
-    if (action === "add") {
-        if (!value || rest.length || argv.length > 3)
-            throw new Error("usage: ctts reference add <ID> [NAME]");
-        const referenceId = value.trim();
-        if (!referenceId)
-            throw new Error("reference ID must not be empty");
-        const profiles = await dependencies.profiles();
-        const config = profiles.ctts ?? {};
-        const references = { ...(config.references ?? {}) };
-        const generatedName = referenceNameFromId(referenceId);
-        const selectedName = name?.trim() || (isInteractive()
-            ? await input("Reference name", { default: generatedName, defaultLabel: generatedName })
-            : generatedName);
-        if (!selectedName.trim())
-            throw new Error("reference name must not be empty");
-        if (Object.hasOwn(references, selectedName))
-            throw new Error(`reference name already exists: ${selectedName}`);
-        const existingName = Object.keys(references).find((entry) => references[entry] === referenceId);
-        if (existingName)
-            throw new Error(`reference ID already has a name: ${existingName}`);
-        const nextReferences = Object.fromEntries([
-            ...Object.entries(references),
-            [selectedName, referenceId],
-        ]);
-        await dependencies.writeProfiles({
-            ...profiles,
-            ctts: { ...config, references: nextReferences },
-        });
-        printKeyValue("reference:", `${selectedName} (${referenceId})`);
-        printKeyValue("config:", colorPath(join(codexToolsConfigDir(), "profiles.json")));
+async function runReferenceManager(dependencies) {
+    let profiles = await dependencies.profiles();
+    if (!isInteractive()) {
+        printReferences(profiles);
+        console.log(textDim("ctts reference requires a terminal; no changes were written."));
         return;
     }
-    if (action === "remove") {
-        if (!value || name || rest.length)
-            throw new Error("usage: ctts reference remove <NAME|ID>");
-        const profiles = await dependencies.profiles();
-        const config = profiles.ctts ?? {};
-        const references = { ...(config.references ?? {}) };
-        const referenceName = Object.hasOwn(references, value)
-            ? value
-            : Object.keys(references).find((entry) => references[entry] === value);
-        if (!referenceName)
-            throw new Error(`reference is not configured: ${value}`);
-        printKeyValue("remove:", `${referenceName} (${references[referenceName]})`);
-        if (!(await dependencies.confirm("Remove reference?")))
+    while (true) {
+        printReferences(profiles);
+        const references = Object.entries(profiles.ctts?.references ?? {});
+        const choices = [
+            { value: "add", label: "add reference" },
+            ...(references.length ? [
+                { value: "remove", label: "remove reference" },
+                { value: "default", label: "set default reference" },
+            ] : []),
+            { value: "done", label: "done" },
+        ];
+        const action = await select("Reference manager", choices);
+        if (action === "done")
             return;
-        delete references[referenceName];
-        const { defaultReference: _removedDefault, ...remaining } = config;
-        await dependencies.writeProfiles({
-            ...profiles,
-            ctts: {
-                ...remaining,
-                references,
-                defaultReference: config.defaultReference === referenceName ? undefined : config.defaultReference,
-            },
-        });
-        printKeyValue("result:", textGreen("removed"));
+        if (action === "add") {
+            profiles = await addReference(profiles, dependencies);
+            continue;
+        }
+        if (action === "remove") {
+            profiles = await removeReference(profiles, dependencies);
+            continue;
+        }
+        profiles = await setDefaultReference(profiles, dependencies);
+    }
+}
+async function addReference(profiles, dependencies) {
+    const config = profiles.ctts ?? {};
+    const references = config.references ?? {};
+    const referenceId = await input("Reference ID", {
+        validate: (value) => {
+            if (!value)
+                return "a reference ID is required";
+            return Object.values(references).includes(value) ? "this ID already has a name" : null;
+        },
+    });
+    const generatedName = referenceNameFromId(referenceId);
+    const name = await input("Reference name", {
+        default: generatedName,
+        defaultLabel: generatedName,
+        validate: (value) => Object.hasOwn(references, value) ? "this name is already used" : null,
+    });
+    const nextReferences = Object.fromEntries([...Object.entries(references), [name, referenceId]]);
+    const nextProfiles = { ...profiles, ctts: { ...config, references: nextReferences } };
+    printKeyValue("add:", `${name} (${referenceId})`);
+    await writeReferenceProfiles(profiles, nextProfiles, dependencies);
+    printKeyValue("result:", textGreen("saved"));
+    return nextProfiles;
+}
+async function removeReference(profiles, dependencies) {
+    const config = profiles.ctts ?? {};
+    const references = config.references ?? {};
+    const name = await select("Remove which reference?", Object.entries(references).map(([name, id]) => ({
+        value: name,
+        label: name,
+        hint: id,
+    })));
+    printKeyValue("remove:", `${name} (${references[name]})`);
+    if (!(await dependencies.confirm("Remove reference?")))
+        return profiles;
+    const nextReferences = Object.fromEntries(Object.entries(references).filter(([entry]) => entry !== name));
+    const nextConfig = {
+        ...config,
+        references: nextReferences,
+        defaultReference: config.defaultReference === name ? undefined : config.defaultReference,
+    };
+    const nextProfiles = { ...profiles, ctts: nextConfig };
+    await writeReferenceProfiles(profiles, nextProfiles, dependencies);
+    printKeyValue("result:", textGreen("removed"));
+    return nextProfiles;
+}
+async function setDefaultReference(profiles, dependencies) {
+    const config = profiles.ctts ?? {};
+    const references = config.references ?? {};
+    const name = await select("Default reference", Object.entries(references).map(([name, id]) => ({
+        value: name,
+        label: name,
+        hint: id,
+    })), { default: config.defaultReference });
+    if (name === config.defaultReference)
+        return profiles;
+    const nextProfiles = { ...profiles, ctts: { ...config, defaultReference: name } };
+    printKeyValue("default:", `${name} (${references[name]})`);
+    await writeReferenceProfiles(profiles, nextProfiles, dependencies);
+    printKeyValue("result:", textGreen("saved"));
+    return nextProfiles;
+}
+async function writeReferenceProfiles(current, next, dependencies) {
+    const latest = await dependencies.profiles();
+    if (JSON.stringify(latest) !== JSON.stringify(current)) {
+        throw new Error("profiles.json changed while the reference manager was open; run ctts reference again");
+    }
+    await dependencies.writeProfiles(next);
+}
+function printReferences(profiles) {
+    const config = profiles.ctts ?? {};
+    const references = Object.entries(config.references ?? {});
+    printKeyValue("default:", config.defaultReference
+        ? `${config.defaultReference} (${config.references?.[config.defaultReference]})`
+        : "-");
+    if (!references.length) {
+        printKeyValue("references:", "none");
         return;
     }
-    throw new Error("usage: ctts reference <add|remove>");
+    for (const [name, id] of references)
+        printKeyValue(`${name}:`, id);
 }
 async function requestAudio(fetchImpl, config, text, referenceId, cancelSignal) {
     let response;
@@ -355,8 +407,7 @@ function printHelp() {
         "  ctts                                                        # show Fish TTS configuration",
         "  ctts -t TEXT [-r NAME|ID] [-o FILE]                         # preview and generate one MP3",
         "  ctts config                                                 # configure API, key, model, and default reference",
-        "  ctts reference add ID [NAME]                                # add a named reference ID",
-        "  ctts reference remove NAME|ID                               # remove a reference",
+        "  ctts reference                                             # interactively manage named references",
         "  ctts version | -v                                           # print package version",
         "  ctts help | -h | --help                                     # show this help",
         "",

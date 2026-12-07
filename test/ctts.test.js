@@ -155,43 +155,56 @@ test("ctts never overwrites an existing MP3", async () => {
   }
 });
 
-test("ctts reference add derives a name when one is omitted", async () => {
-  const initial = {};
-  let saved;
-  const output = await captureStdout(() => runCtts(["reference", "add", id], {
-    profiles: async () => initial,
-    writeProfiles: async (value) => { saved = value; },
-  }));
-  assert.equal(saved.ctts.references["8f306e"], id);
-  assert.match(output, new RegExp(`reference:\\s+8f306e \\(${id}\\)`));
-});
-
-test("ctts reference add accepts the derived name when the interactive name is blank", async () => {
-  let saved;
+test("ctts reference manager adds a named ID, sets it as default, and exits", async () => {
+  let saved = {};
   const { output } = await runInteractive(
-    () => runCtts(["reference", "add", id], {
-      profiles: async () => ({}),
+    () => runCtts(["reference"], {
+      profiles: async () => saved,
       writeProfiles: async (value) => { saved = value; },
     }),
-    [["Reference name", KEYS.enter]],
+    [
+      ["Reference manager", KEYS.enter],
+      ["Reference ID", `${id}${KEYS.enter}`],
+      ["Reference name", KEYS.enter],
+      ["Reference manager", `${KEYS.down}${KEYS.down}${KEYS.enter}`],
+      ["Default reference", KEYS.enter],
+      ["Reference manager", `${KEYS.down}${KEYS.down}${KEYS.down}${KEYS.enter}`],
+    ],
   );
   assert.equal(saved.ctts.references["8f306e"], id);
+  assert.equal(saved.ctts.defaultReference, "8f306e");
   assert.match(output, /Reference name.*8f306e/);
+  assert.match(output, /default:\s+8f306e/);
 });
 
-test("ctts reference remove confirms and clears a matching default", async () => {
-  const original = await profiles();
-  let saved;
-  let action;
-  const output = await captureStdout(() => runCtts(["reference", "remove", "studio"], {
-    profiles: async () => original,
-    writeProfiles: async (value) => { saved = value; },
-    confirm: async (value) => { action = value; return true; },
-  }));
-  assert.equal(action, "Remove reference?");
+test("ctts reference manager confirms removal and clears a matching default", async () => {
+  let saved = await profiles();
+  const { output } = await runInteractive(
+    () => runCtts(["reference"], {
+      profiles: async () => saved,
+      writeProfiles: async (value) => { saved = value; },
+    }),
+    [
+      ["Reference manager", `${KEYS.down}${KEYS.enter}`],
+      ["Remove which reference?", KEYS.enter],
+      ["Remove reference?", `yes${KEYS.enter}`],
+      ["Reference manager", `${KEYS.down}${KEYS.enter}`],
+    ],
+  );
   assert.deepEqual(saved.ctts.references, {});
   assert.equal(saved.ctts.defaultReference, undefined);
-  assert.match(output, /^result:\s+removed$/m);
+  assert.match(output, /removed/);
+});
+
+test("ctts reference manager prints current state and writes nothing without a terminal", async () => {
+  let writes = 0;
+  const output = await captureStdout(() => runCtts(["reference"], {
+    profiles,
+    writeProfiles: async () => { writes += 1; },
+  }));
+  assert.match(output, new RegExp(`studio:\\s+${id}`));
+  assert.match(output, /requires a terminal; no changes were written/);
+  assert.equal(writes, 0);
 });
 
 test("ctts config keeps the configured default reference and secret on Enter", async () => {
