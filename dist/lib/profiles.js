@@ -57,6 +57,7 @@ export function parseProfiles(text, label = "profiles.json") {
         assertProxyRoute(profiles.proxy?.compact, "compact");
         assertCimgConfig(profiles.cimg);
         assertCttsConfig(profiles.ctts);
+        assertCsttConfig(profiles.cstt);
         return profiles;
     }
     catch (error) {
@@ -162,6 +163,22 @@ function assertCttsConfig(value) {
     if (config.defaultReference !== undefined
         && (!config.references || !Object.hasOwn(config.references, config.defaultReference))) {
         throw new Error("invalid profiles.json: ctts.defaultReference must name a configured reference");
+    }
+}
+function assertCsttConfig(value) {
+    if (value === undefined)
+        return;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("invalid profiles.json: cstt must be an object");
+    }
+    const config = value;
+    for (const [key, item] of Object.entries(config)) {
+        if (key !== "apiKey") {
+            throw new Error(`invalid profiles.json: cstt has unknown key: ${key}`);
+        }
+        if (typeof item !== "string" || !item.trim()) {
+            throw new Error("invalid profiles.json: cstt.apiKey must be a non-empty string");
+        }
     }
 }
 export async function writeProfiles(profiles) {

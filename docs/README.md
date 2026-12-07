@@ -12,6 +12,7 @@ This directory owns detailed operation guides and implementation contracts.
 | [Wrappers](./WRAPPERS.md) | cx, cxx, cxxs, ccx, and ccxs |
 | [CCS](./CCS.md) | Provider profiles, configuration sync, proxy setup and operation |
 | [Images](./CIMG.md) | cimg usage |
+| [cstt](./CSTT.md) | Groq speech-to-text |
 | [ctts](./CTTS.md) | Fish Audio speech synthesis |
 | [Network](./CLVM.md) | clvm setup, sync, and monitoring |
 | [Environment](./SENV.md) | senv configuration |

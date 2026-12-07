@@ -40,6 +40,10 @@ export type CttsConfig = {
   defaultReference?: string;
 };
 
+export type CsttConfig = {
+  apiKey?: string;
+};
+
 export type ProfilesFile = {
   profiles?: Partial<Record<Platform, Record<string, Profile>>>;
   proxy?: {
@@ -50,6 +54,7 @@ export type ProfilesFile = {
   };
   cimg?: CimgConfig;
   ctts?: CttsConfig;
+  cstt?: CsttConfig;
   usage?: Record<string, Profile>;
   /** The active profile of each platform. */
   current?: Partial<Record<Platform, string>>;
@@ -120,6 +125,7 @@ export function parseProfiles(text: string, label = "profiles.json"): ProfilesFi
     assertProxyRoute(profiles.proxy?.compact, "compact");
     assertCimgConfig(profiles.cimg);
     assertCttsConfig(profiles.ctts);
+    assertCsttConfig(profiles.cstt);
     return profiles;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -232,6 +238,22 @@ function assertCttsConfig(value: unknown): void {
   if (config.defaultReference !== undefined
     && (!config.references || !Object.hasOwn(config.references, config.defaultReference as string))) {
     throw new Error("invalid profiles.json: ctts.defaultReference must name a configured reference");
+  }
+}
+
+function assertCsttConfig(value: unknown): void {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid profiles.json: cstt must be an object");
+  }
+  const config = value as Record<string, unknown>;
+  for (const [key, item] of Object.entries(config)) {
+    if (key !== "apiKey") {
+      throw new Error(`invalid profiles.json: cstt has unknown key: ${key}`);
+    }
+    if (typeof item !== "string" || !item.trim()) {
+      throw new Error("invalid profiles.json: cstt.apiKey must be a non-empty string");
+    }
   }
 }
 

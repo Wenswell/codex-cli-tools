@@ -22,7 +22,7 @@ The command previews the request and requires exact `yes`. Existing output files
 are preserved.
 
 Accepted file extensions are `.flac`, `.mp3`, `.mp4`, `.mpeg`, `.mpga`, `.m4a`,
-`.ogg`, `.wav`, and `.webm`; the upload limit is 25 MiB. Groq documents these
+`.ogg`, `.wav`, and `.webm`; the upload limit is 25 MB. Groq documents these
 formats and its current upload limits in the [speech-to-text guide](https://console.groq.com/docs/speech-to-text).
 Network, HTTP, and empty-text failures are retried once after one second.
 
