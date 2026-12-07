@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,17 +93,72 @@ test("ctts confirmation decline sends no request and writes no MP3", async () =>
   const directory = await mkdtemp(join(tmpdir(), "ctts-decline-"));
   const output = join(directory, "declined.mp3");
   let requests = 0;
+  let events = 0;
   try {
     await captureStdout(() => runCtts(["-t", "hello", "-o", output], {
       profiles,
       confirm: async () => false,
+      appendEvent: async () => { events += 1; },
       fetch: async () => {
         requests += 1;
         throw new Error("unexpected request");
       },
     }));
     assert.equal(requests, 0);
+    assert.equal(events, 0);
     await assert.rejects(() => readFile(output), /ENOENT/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("ctts saves request diagnostics and successful lifecycle records", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ctts-records-"));
+  const output = join(directory, "generated.mp3");
+  const events = [];
+  const raw = new Map();
+  const times = [new Date("2026-08-19T09:00:00.000Z"), new Date("2026-08-19T09:00:01.000Z"), new Date("2026-08-19T09:00:03.000Z")];
+  try {
+    const outputText = await captureStdout(() => runCtts(["-t", "private text", "-o", output], {
+      profiles,
+      confirm: async () => true,
+      now: () => times.shift() ?? new Date("2026-08-19T09:00:03.000Z"),
+      requestId: () => "request-1",
+      appendEvent: async (event) => { events.push(event); },
+      appendRaw: async (requestId, name, content) => { raw.set(`${requestId}/${name}`, content); },
+      fetch: async (url, init) => {
+        assert.equal(url, "https://fish.example.test/api/v1/tts");
+        assert.deepEqual(JSON.parse(init.body), buildRequestBody("private text", id));
+        return new Response(audio, { status: 200, headers: { "content-type": "audio/mpeg" } });
+      },
+    }));
+
+    assert.deepEqual(events.map(({ event }) => event), ["started", "succeeded"]);
+    assert.equal(events[0].config.reference_name, "studio");
+    assert.equal(events[0].config.reference_id, id);
+    assert.equal(events[0].text.sha256, createHash("sha256").update("private text").digest("hex"));
+    assert.equal(JSON.stringify(events).includes("private text"), false);
+    assert.deepEqual(events[1].result, {
+      duration_ms: 2000,
+      http_status: 200,
+      output_path: output,
+      output_bytes: audio.length,
+      error: null,
+    });
+
+    const request = JSON.parse(raw.get("request-1/request.json"));
+    assert.equal(request.headers.authorization, "[redacted]");
+    assert.equal(request.body.text, "private text");
+    assert.equal(request.body.reference_id, id);
+    assert.equal(JSON.stringify(request).includes("fish-secret"), false);
+    const response = JSON.parse(raw.get("request-1/response.json"));
+    assert.deepEqual(response.body, {
+      format: "binary",
+      bytes: audio.length,
+      sha256: createHash("sha256").update(audio).digest("hex"),
+    });
+    assert.match(outputText, /^log:\s+/m);
+    assert.match(outputText, /^raw:\s+/m);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -230,12 +286,25 @@ test("ctts config keeps the configured default reference and secret on Enter", a
 test("ctts reports Fish API errors without writing audio", async () => {
   const directory = await mkdtemp(join(tmpdir(), "ctts-error-"));
   const output = join(directory, "error.mp3");
+  const events = [];
+  const raw = new Map();
   try {
     await assert.rejects(() => captureStdout(() => runCtts(["-t", "hello", "-o", output], {
       profiles,
       confirm: async () => true,
-      fetch: async () => new Response(JSON.stringify({ message: "invalid reference" }), { status: 400 }),
+      requestId: () => "failed-request",
+      appendEvent: async (event) => { events.push(event); },
+      appendRaw: async (requestId, name, content) => { raw.set(`${requestId}/${name}`, content); },
+      fetch: async () => new Response(JSON.stringify({ message: "invalid reference", apiKey: "fish-secret" }), { status: 400 }),
     })), /Fish TTS request failed with HTTP 400: invalid reference/);
+    assert.deepEqual(events.map(({ event }) => event), ["started", "failed"]);
+    assert.deepEqual(events[1].result.error, {
+      code: "http_400",
+      message: "Fish TTS request failed with HTTP 400",
+    });
+    const response = JSON.parse(raw.get("failed-request/response.json"));
+    assert.equal(response.body.apiKey, "[redacted]");
+    assert.equal(JSON.stringify(events).includes("fish-secret"), false);
     await assert.rejects(() => readFile(output), /ENOENT/);
   } finally {
     await rm(directory, { recursive: true, force: true });

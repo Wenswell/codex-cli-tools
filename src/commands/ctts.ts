@@ -1,12 +1,14 @@
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { access, chmod, mkdir, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { rejectRemovedYesFlags } from "../lib/confirm.js";
 import { formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl, printKeyValue } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
-import { codexToolsConfigDir, formatHomePath, homeDir } from "../lib/paths.js";
+import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath, homeDir } from "../lib/paths.js";
 import { readProfiles, writeProfiles, type CttsConfig, type ProfilesFile } from "../lib/profiles.js";
+import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { maskSecret, textDim, textGreen, textRed } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
 
@@ -14,6 +16,33 @@ export const CTTS_DEFAULT_API_URL = "https://api.fish.audio";
 export const CTTS_DEFAULT_MODEL = "s2.1-pro-free";
 
 const requestTimeoutMs = 120_000;
+const requestLogMaxBytes = 16 * 1024 * 1024;
+const requestLogTrimBytes = 12 * 1024 * 1024;
+
+type CttsRequestEvent = {
+  version: 1;
+  recorded_at: string;
+  source: "ctts";
+  request_id: string;
+  event: "started" | "succeeded" | "failed";
+  config: {
+    api_url: string;
+    endpoint: string;
+    model: string;
+    reference_name: string;
+    reference_id: string;
+  };
+  text: { sha256: string; characters: number };
+  result?: {
+    duration_ms: number;
+    http_status: number | null;
+    output_path: string | null;
+    output_bytes: number | null;
+    error: { code: string; message: string } | null;
+  };
+};
+
+type CttsResponse = { bytes: Buffer; httpStatus: number };
 
 export type CttsResolvedConfig = {
   apiUrl: string;
@@ -34,16 +63,26 @@ type CttsDependencies = {
   fetch: typeof fetch;
   confirm: (action: string) => Promise<boolean>;
   now: () => Date;
+  requestId: () => string;
   profiles: () => Promise<ProfilesFile>;
   writeProfiles: (profiles: ProfilesFile) => Promise<void>;
+  appendEvent: (event: CttsRequestEvent) => Promise<void>;
+  appendRaw: (requestId: string, name: string, content: string) => Promise<void>;
 };
 
 const defaultDependencies: CttsDependencies = {
   fetch,
   confirm: confirmCtts,
   now: () => new Date(),
+  requestId: randomUUID,
   profiles: readProfiles,
   writeProfiles,
+  appendEvent: (event) => appendBoundedJsonLine(cttsRequestsPath(), event, {
+    maxBytes: requestLogMaxBytes,
+    trimToBytes: requestLogTrimBytes,
+    mode: 0o600,
+  }),
+  appendRaw: writeCttsRaw,
 };
 
 export async function runCtts(argv: string[], overrides: Partial<CttsDependencies> = {}): Promise<void> {
@@ -79,30 +118,66 @@ export async function runCtts(argv: string[], overrides: Partial<CttsDependencie
   if (!(await dependencies.confirm("Generate audio?"))) return;
 
   await mkdir(dirname(args.outputPath), { recursive: true, mode: 0o700 });
+  const requestId = dependencies.requestId();
   const startedAt = dependencies.now();
+  const baseEvent = buildBaseEvent(requestId, startedAt, config, args, selected);
+  await dependencies.appendEvent({ ...baseEvent, event: "started" });
   const abortController = new AbortController();
   const cancelRequest = (): void => abortController.abort();
   process.once("SIGINT", cancelRequest);
+  let response: CttsResponse;
   try {
-    const bytes = await requestAudio(
+    response = await requestAudio(
       dependencies.fetch,
       config,
       args.text,
       selected.id,
+      requestId,
+      dependencies.appendRaw,
       abortController.signal,
     );
-    await writeFile(args.outputPath, bytes, { flag: "wx", mode: 0o600 });
-    const durationMs = Math.max(0, dependencies.now().getTime() - startedAt.getTime());
-    printKeyValue("result:", textGreen("generated"));
-    printKeyValue("output:", colorPath(formatHomePath(args.outputPath)));
-    printKeyValue("audio:", `${bytes.length} bytes`);
-    printKeyValue("duration:", formatDurationMs(durationMs));
+    await writeFile(args.outputPath, response.bytes, { flag: "wx", mode: 0o600 });
   } catch (error) {
-    if (abortController.signal.aborted) throw new CttsCanceledError();
-    throw error;
+    const completedAt = dependencies.now();
+    const failure = abortController.signal.aborted ? new CttsCanceledError() : error;
+    await dependencies.appendEvent({
+      ...baseEvent,
+      recorded_at: completedAt.toISOString(),
+      event: "failed",
+      result: {
+        duration_ms: Math.max(0, completedAt.getTime() - startedAt.getTime()),
+        http_status: failure instanceof CttsHttpError ? failure.status : null,
+        output_path: null,
+        output_bytes: null,
+        error: normalizeCttsError(failure),
+      },
+    });
+    printKeyValue("raw:", colorPath(formatHomePath(cttsRawDir(requestId))));
+    throw failure;
   } finally {
     process.off("SIGINT", cancelRequest);
   }
+
+  const completedAt = dependencies.now();
+  const durationMs = Math.max(0, completedAt.getTime() - startedAt.getTime());
+  await dependencies.appendEvent({
+    ...baseEvent,
+    recorded_at: completedAt.toISOString(),
+    event: "succeeded",
+    result: {
+      duration_ms: durationMs,
+      http_status: response.httpStatus,
+      output_path: args.outputPath,
+      output_bytes: response.bytes.length,
+      error: null,
+    },
+  });
+  printKeyValue("result:", textGreen("generated"));
+  printKeyValue("output:", colorPath(formatHomePath(args.outputPath)));
+  printKeyValue("audio:", `${response.bytes.length} bytes`);
+  printKeyValue("duration:", formatDurationMs(durationMs));
+  printKeyValue("log:", colorPath(formatHomePath(cttsRequestsPath())));
+  printKeyValue("raw:", colorPath(formatHomePath(cttsRawDir(requestId))));
 }
 
 export function resolveCttsConfig(profiles: ProfilesFile): CttsResolvedConfig {
@@ -220,6 +295,48 @@ export function referenceNameFromId(id: string): string {
 
 export function cttsDefaultOutputDir(): string {
   return join(homeDir(), "Music", "ctts");
+}
+
+function cttsRequestsPath(): string {
+  return join(codexToolsCacheDir(), "ctts", "requests.jsonl");
+}
+
+function cttsRawDir(requestId: string): string {
+  return join(codexToolsCacheDir(), "ctts", "raw", requestId);
+}
+
+async function writeCttsRaw(requestId: string, name: string, content: string): Promise<void> {
+  const directory = cttsRawDir(requestId);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, name);
+  await writeFile(path, content, { encoding: "utf8", mode: 0o600 });
+  await chmod(path, 0o600);
+}
+
+function buildBaseEvent(
+  requestId: string,
+  recordedAt: Date,
+  config: CttsResolvedConfig,
+  args: CttsArgs,
+  reference: { name: string; id: string },
+): Omit<CttsRequestEvent, "event" | "result"> {
+  return {
+    version: 1,
+    recorded_at: recordedAt.toISOString(),
+    source: "ctts",
+    request_id: requestId,
+    config: {
+      api_url: config.apiUrl,
+      endpoint: config.endpoint,
+      model: config.model,
+      reference_name: reference.name,
+      reference_id: reference.id,
+    },
+    text: {
+      sha256: createHash("sha256").update(args.text).digest("hex"),
+      characters: args.text.length,
+    },
+  };
 }
 
 export async function runCttsConfig(
@@ -401,8 +518,30 @@ async function requestAudio(
   config: CttsResolvedConfig,
   text: string,
   referenceId: string,
+  requestId: string,
+  appendRaw: CttsDependencies["appendRaw"],
   cancelSignal: AbortSignal,
-): Promise<Buffer> {
+): Promise<CttsResponse> {
+  const requestBody = buildRequestBody(text, referenceId);
+  await appendRaw(requestId, "request.json", JSON.stringify({
+    version: 1,
+    recorded_at: new Date().toISOString(),
+    method: "POST",
+    url: config.endpoint,
+    headers: {
+      authorization: "[redacted]",
+      model: config.model,
+      "content-type": "application/json",
+    },
+    body: requestBody,
+  }, null, 2));
+  const recordTransportError = async (error: unknown): Promise<void> => {
+    await appendRaw(requestId, "error.json", JSON.stringify({
+      recorded_at: new Date().toISOString(),
+      error: normalizeCttsError(error),
+    }, null, 2));
+  };
+
   let response: Response;
   try {
     response = await fetchImpl(config.endpoint, {
@@ -412,23 +551,57 @@ async function requestAudio(
         model: config.model,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(buildRequestBody(text, referenceId)),
+      body: JSON.stringify(requestBody),
       signal: AbortSignal.any([cancelSignal, AbortSignal.timeout(requestTimeoutMs)]),
     });
   } catch (error) {
-    if (cancelSignal.aborted) throw new CttsCanceledError();
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      throw new Error("Fish TTS request timed out after 120 seconds");
+    const failure = cancelSignal.aborted
+      ? new CttsCanceledError()
+      : error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+        ? new Error("Fish TTS request timed out after 120 seconds")
+        : error;
+    await recordTransportError(failure);
+    throw failure;
+  }
+
+  if (!response.ok) {
+    let body: string;
+    try {
+      body = await response.text();
+    } catch (error) {
+      await recordTransportError(error);
+      throw error;
     }
+    await appendRaw(requestId, "response.json", JSON.stringify({
+      version: 1,
+      recorded_at: new Date().toISOString(),
+      status: response.status,
+      headers: sanitizeCttsHeaders(response.headers),
+      body: sanitizeCttsResponseBody(body),
+    }, null, 2));
+    throw new CttsHttpError(response.status, fishErrorMessage(body, response.status));
+  }
+
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    await recordTransportError(error);
     throw error;
   }
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(fishErrorMessage(body, response.status));
-  }
-  const bytes = Buffer.from(await response.arrayBuffer());
+  await appendRaw(requestId, "response.json", JSON.stringify({
+    version: 1,
+    recorded_at: new Date().toISOString(),
+    status: response.status,
+    headers: sanitizeCttsHeaders(response.headers),
+    body: {
+      format: "binary",
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    },
+  }, null, 2));
   if (bytes.length === 0) throw new Error("Fish TTS returned an empty audio file");
-  return bytes;
+  return { bytes, httpStatus: response.status };
 }
 
 function printStatus(profiles: ProfilesFile): void {
@@ -442,6 +615,7 @@ function printStatus(profiles: ProfilesFile): void {
   printKeyValue("default:", defaultReference);
   const refs = Object.entries(config.references);
   printKeyValue("references:", refs.length ? refs.map(([name, id]) => `${name}=${id}`).join(", ") : "none");
+  printKeyValue("log:", colorPath(formatHomePath(cttsRequestsPath())));
   console.log("commands: ctts -t TEXT [-r NAME|ID] [-o FILE] | config | reference | version|-v | --help");
 }
 
@@ -451,6 +625,7 @@ function printPreview(config: CttsResolvedConfig, args: CttsArgs, reference: { n
   printKeyValue("reference:", `${reference.name} (${reference.id})`);
   printKeyValue("text:", args.text);
   printKeyValue("output:", colorPath(formatHomePath(args.outputPath)));
+  printKeyValue("log:", colorPath(formatHomePath(cttsRequestsPath())));
   console.log(textDim("no request is sent and no audio is written unless you type yes at the prompt."));
 }
 
@@ -518,9 +693,61 @@ function fishErrorMessage(body: string, status: number): string {
   return `Fish TTS request failed with HTTP ${status}${detail ? `: ${detail.replace(/\s+/gu, " ").slice(0, 500)}` : ""}`;
 }
 
+function normalizeCttsError(error: unknown): { code: string; message: string } {
+  if (error instanceof CttsCanceledError) {
+    return { code: "canceled", message: "Fish TTS request canceled by user" };
+  }
+  if (error instanceof CttsHttpError) {
+    return { code: `http_${error.status}`, message: `Fish TTS request failed with HTTP ${error.status}` };
+  }
+  if (error instanceof Error) {
+    return { code: error.name || "Error", message: normalizeMessage(error.message) };
+  }
+  return { code: "unknown_error", message: normalizeMessage(String(error)) };
+}
+
+function normalizeMessage(message: string): string {
+  return message.replace(/\s+/gu, " ").trim().slice(0, 500) || "unknown error";
+}
+
+function sanitizeCttsHeaders(headers: Headers): Record<string, string> {
+  return Object.fromEntries([...headers.entries()].map(([key, value]) => [
+    key,
+    isSensitiveField(key) ? "[redacted]" : value,
+  ]));
+}
+
+function sanitizeCttsResponseBody(body: string): unknown {
+  try {
+    return sanitizeCttsResponseValue(JSON.parse(body) as unknown);
+  } catch {
+    return { format: "text", text: body };
+  }
+}
+
+function sanitizeCttsResponseValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeCttsResponseValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [
+    key,
+    isSensitiveField(key) ? "[redacted]" : sanitizeCttsResponseValue(child),
+  ]));
+}
+
+function isSensitiveField(key: string): boolean {
+  return /(?:authorization|cookie|token|secret|password|api[-_]?key)/iu.test(key);
+}
+
 function defaultOutputName(now: Date): string {
   const iso = now.toISOString().replace(/[-:]/gu, "").replace("T", "-").replace(".", "-").replace("Z", "");
   return `speech-${iso}.mp3`;
+}
+
+class CttsHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "CttsHttpError";
+  }
 }
 
 function requireValue(argv: string[], index: number): string {

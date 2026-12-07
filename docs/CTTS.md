@@ -48,7 +48,8 @@ bounded private JSONL log at
 `${XDG_CACHE_HOME}/codex-tools/ctts/requests.jsonl`). Events store the endpoint,
 model, reference name and ID, text SHA-256 and character count, outcome, duration,
 HTTP status, output path and byte count. They exclude text, API keys, response
-bodies, and audio bytes.
+bodies, and audio bytes. The log uses mode `0600` and retains up to 16 MiB,
+trimming to the newest 12 MiB.
 
 The same request ID identifies private diagnostics under
 `~/.cache/codex-tools/ctts/raw/<request_id>/`. `request.json` stores the request
@@ -56,4 +57,6 @@ body, including the text and reference ID, with the authorization header
 redacted. `response.json` stores sanitized response headers and either audio
 byte count and SHA-256 or the sanitized API error body. `error.json` stores
 normalized transport and cancellation errors. Directories use mode `0700` and
-files use mode `0600`.
+files use mode `0600`. Raw diagnostic files remain with each request ID. Status
+and request previews show the JSONL path; completion and failure show the raw
+directory.
