@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runCstt } from "../dist/commands/cstt.js";
+import { parseCsttArgs, runCstt } from "../dist/commands/cstt.js";
 import { parseProfiles } from "../dist/lib/profiles.js";
 import { captureStdout } from "./helpers/terminal.js";
 
@@ -15,6 +15,28 @@ test("cstt accepts one API key in profiles", () => {
   assert.equal(parseProfiles(JSON.stringify({ cstt: { apiKey } })).cstt.apiKey, apiKey);
   assert.throws(() => parseProfiles(JSON.stringify({ cstt: { apiUrl: "https://example.test" } })), /unknown key/);
   assert.throws(() => parseProfiles(JSON.stringify({ cstt: { apiKey: " " } })), /non-empty string/);
+});
+
+test("cstt parses transcription options and enables verbose JSON for timestamps", () => {
+  const options = parseCsttArgs([
+    "recording.wav",
+    "--model", "whisper-large-v3",
+    "--language", "en",
+    "--prompt", "Use proper names",
+    "--temperature", "0.4",
+    "--timestamp-granularity", "word",
+    "--timestamp-granularity", "segment",
+  ]);
+  assert.equal(options.model, "whisper-large-v3");
+  assert.equal(options.language, "en");
+  assert.equal(options.prompt, "Use proper names");
+  assert.equal(options.temperature, 0.4);
+  assert.equal(options.responseFormat, "verbose_json");
+  assert.deepEqual(options.timestampGranularities, ["word", "segment"]);
+  assert.throws(() => parseCsttArgs(["recording.wav", "--response-format", "json", "--timestamp-granularity", "word"]), /requires --response-format verbose_json/);
+  assert.throws(() => parseCsttArgs(["recording.wav", "--temperature", "1.1"]), /between 0 and 1/);
+  assert.throws(() => parseCsttArgs(["recording.wav", "--response-format", "xml"]), /json, text, or verbose_json/);
+  assert.throws(() => parseCsttArgs(["recording.wav", "--timestamp-granularity", "sentence"]), /segment or word/);
 });
 
 test("cstt -t writes only transcript text to stdout and records the multipart request", async () => {
@@ -43,11 +65,13 @@ test("cstt -t writes only transcript text to stdout and records the multipart re
         assert.ok(init.body instanceof FormData);
         assert.equal(init.body.get("model"), "whisper-large-v3-turbo");
         assert.equal(init.body.get("language"), "zh");
+        assert.equal(init.body.get("response_format"), "text");
+        assert.equal(init.body.get("temperature"), "0");
         const file = init.body.get("file");
         assert.equal(file.name, "recording.wav");
         assert.equal(file.type, "audio/wav");
         assert.equal(Buffer.from(await file.arrayBuffer()).toString(), "RIFF-audio");
-        return Response.json({ text: transcript });
+        return new Response(transcript, { headers: { "content-type": "text/plain" } });
       },
     }));
 
@@ -77,7 +101,7 @@ test("cstt saves the transcript beside the audio by default", async () => {
       confirm: async () => true,
       appendEvent: async () => {},
       appendRaw: async () => {},
-      fetch: async () => Response.json({ text: "meeting notes" }),
+      fetch: async () => new Response("meeting notes", { headers: { "content-type": "text/plain" } }),
     }));
     assert.equal(await readFile(output, "utf8"), "meeting notes\n");
   } finally {
@@ -96,7 +120,7 @@ test("cstt -o writes the transcript to the selected path", async () => {
       confirm: async () => true,
       appendEvent: async () => {},
       appendRaw: async () => {},
-      fetch: async () => Response.json({ text: "selected output" }),
+      fetch: async () => new Response("selected output", { headers: { "content-type": "text/plain" } }),
     }));
     assert.equal(await readFile(output, "utf8"), "selected output\n");
     await assert.rejects(() => readFile(join(directory, "meeting.txt")), /ENOENT/);
@@ -126,7 +150,7 @@ test("cstt retries an HTTP failure once and keeps per-attempt diagnostics", asyn
         calls += 1;
         return calls === 1
           ? Response.json({ error: { message: "busy" } }, { status: 503 })
-          : Response.json({ text: "done" });
+          : new Response("done", { headers: { "content-type": "text/plain" } });
       },
     }));
     assert.equal(calls, 2);
@@ -135,6 +159,96 @@ test("cstt retries an HTTP failure once and keeps per-attempt diagnostics", asyn
     assert.equal(events[1].result.http_status, 503);
     assert.equal(JSON.parse(raw.get("attempt-1/error.json")).error.code, "http_503");
     assert.equal(JSON.parse(raw.get("attempt-2/response.json")).body.text, "done");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("cstt saves verbose JSON with selected model, prompt, and granularities", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cstt-verbose-"));
+  const input = join(directory, "words.m4a");
+  const output = join(directory, "words.json");
+  const events = [];
+  const raw = new Map();
+  const response = {
+    text: "hello world",
+    segments: [{ start: 0, end: 1.2, text: "hello world" }],
+    words: [{ start: 0, end: 0.4, word: "hello" }, { start: 0.5, end: 1.2, word: "world" }],
+  };
+  await writeFile(input, Buffer.from("audio"));
+  try {
+    await captureStdout(() => runCstt([
+      input,
+      "--model", "whisper-large-v3",
+      "--language", "en",
+      "--prompt", "Use proper names",
+      "--temperature", "0.4",
+      "--timestamp-granularity", "word",
+      "--timestamp-granularity", "segment",
+    ], {
+      profiles,
+      confirm: async () => true,
+      requestId: () => "verbose-request",
+      appendEvent: async (event) => { events.push(event); },
+      appendRaw: async (requestId, name, content) => { raw.set(`${requestId}/${name}`, content); },
+      fetch: async (_url, init) => {
+        const form = init.body;
+        assert.equal(form.get("model"), "whisper-large-v3");
+        assert.equal(form.get("language"), "en");
+        assert.equal(form.get("prompt"), "Use proper names");
+        assert.equal(form.get("temperature"), "0.4");
+        assert.equal(form.get("response_format"), "verbose_json");
+        assert.deepEqual(form.getAll("timestamp_granularities[]"), ["word", "segment"]);
+        return Response.json(response);
+      },
+    }));
+    assert.deepEqual(JSON.parse(await readFile(output, "utf8")), response);
+    assert.deepEqual(events[0].config, {
+      endpoint: "https://api.groq.com/openai/v1/audio/transcriptions",
+      model: "whisper-large-v3",
+      language: "en",
+      response_format: "verbose_json",
+      temperature: 0.4,
+      timestamp_granularities: ["word", "segment"],
+    });
+    const request = JSON.parse(raw.get("verbose-request/request.json"));
+    assert.equal(request.body.prompt, "Use proper names");
+    assert.equal(request.body.timestamp_granularities.join(","), "word,segment");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("cstt json format saves the response object and -t still emits transcript text", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cstt-json-"));
+  const input = join(directory, "speech.wav");
+  const output = join(directory, "speech.json");
+  const payload = { text: "json transcript", x_groq: { id: "req-1" } };
+  await writeFile(input, Buffer.from("audio"));
+  try {
+    await captureStdout(() => runCstt([input, "--response-format", "json"], {
+      profiles,
+      confirm: async () => true,
+      appendEvent: async () => {},
+      appendRaw: async () => {},
+      fetch: async (_url, init) => {
+        assert.equal(init.body.get("response_format"), "json");
+        return Response.json(payload);
+      },
+    }));
+    assert.deepEqual(JSON.parse(await readFile(output, "utf8")), payload);
+
+    const stdout = await captureStdout(() => runCstt([input, "-t", "--timestamp-granularity", "word"], {
+      profiles,
+      confirm: async () => true,
+      appendEvent: async () => {},
+      appendRaw: async () => {},
+      fetch: async (_url, init) => {
+        assert.equal(init.body.get("response_format"), "verbose_json");
+        return Response.json({ text: "plain transcript", words: [{ word: "plain" }] });
+      },
+    }));
+    assert.equal(stdout, "plain transcript\n");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

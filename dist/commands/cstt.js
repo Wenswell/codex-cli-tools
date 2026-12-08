@@ -13,6 +13,7 @@ import { printToolVersionIfRequested } from "../lib/version.js";
 export const CSTT_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions";
 export const CSTT_MODEL = "whisper-large-v3-turbo";
 export const CSTT_LANGUAGE = "zh";
+export const CSTT_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"];
 const requestTimeoutMs = 60_000;
 const maxAudioBytes = 25_000_000;
 const maxAttempts = 2;
@@ -69,10 +70,10 @@ export async function runCstt(argv, overrides = {}) {
     if (!config.apiKey)
         throw new Error("Groq API key is missing; run cstt config");
     const audio = await readAudioInput(args.inputPath);
-    const outputPath = args.stdout ? undefined : args.outputPath ?? defaultOutputPath(audio.path);
+    const outputPath = args.stdout ? undefined : args.outputPath ?? defaultOutputPath(audio.path, args.responseFormat);
     if (outputPath)
         await assertOutputAvailable(outputPath);
-    printPreview(audio, outputPath, args.stdout);
+    printPreview(audio, args, outputPath);
     if (!(await dependencies.confirm("Transcribe audio?", args.stdout)))
         return;
     if (outputPath)
@@ -86,11 +87,11 @@ export async function runCstt(argv, overrides = {}) {
                 throw new CsttCanceledError();
             const requestId = dependencies.requestId();
             const startedAt = dependencies.now();
-            const baseEvent = buildBaseEvent(requestId, startedAt, attempt, audio);
+            const baseEvent = buildBaseEvent(requestId, startedAt, attempt, audio, args);
             await dependencies.appendEvent({ ...baseEvent, event: "started" });
             let response;
             try {
-                response = await requestTranscription(dependencies.fetch, config.apiKey, audio, requestId, dependencies.appendRaw, abortController.signal);
+                response = await requestTranscription(dependencies.fetch, config.apiKey, audio, args, requestId, dependencies.appendRaw, abortController.signal);
             }
             catch (error) {
                 const completedAt = dependencies.now();
@@ -116,7 +117,7 @@ export async function runCstt(argv, overrides = {}) {
                 printCsttValue("raw:", colorPath(formatHomePath(csttRawDir(requestId))), args.stdout);
                 throw failure;
             }
-            const outputText = ensureFinalNewline(response.text);
+            const outputText = ensureFinalNewline(args.stdout ? response.text : response.output);
             const outputBytes = Buffer.byteLength(outputText, "utf8");
             try {
                 if (outputPath) {
@@ -175,6 +176,13 @@ export function parseCsttArgs(argv) {
     let inputPath;
     let outputPath;
     let stdout = false;
+    let model = CSTT_MODEL;
+    let language = CSTT_LANGUAGE;
+    let prompt;
+    let temperature = 0;
+    let responseFormat = "text";
+    let responseFormatExplicit = false;
+    const timestampGranularities = [];
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg === "-t" || arg === "--text") {
@@ -183,6 +191,52 @@ export function parseCsttArgs(argv) {
         }
         if (arg === "-o" || arg === "--out") {
             outputPath = resolve(requireValue(argv, index));
+            index += 1;
+            continue;
+        }
+        if (arg === "--model") {
+            model = requireValue(argv, index);
+            index += 1;
+            continue;
+        }
+        if (arg === "--language") {
+            language = requireValue(argv, index).toLowerCase();
+            index += 1;
+            continue;
+        }
+        if (arg === "--prompt") {
+            prompt = requireValue(argv, index);
+            index += 1;
+            continue;
+        }
+        if (arg === "--temperature") {
+            const value = requireValue(argv, index);
+            temperature = Number(value);
+            if (!Number.isFinite(temperature) || temperature < 0 || temperature > 1) {
+                throw new Error("--temperature must be between 0 and 1");
+            }
+            index += 1;
+            continue;
+        }
+        if (arg === "--response-format") {
+            const value = requireValue(argv, index);
+            if (value !== "json" && value !== "text" && value !== "verbose_json") {
+                throw new Error("--response-format must be json, text, or verbose_json");
+            }
+            responseFormat = value;
+            responseFormatExplicit = true;
+            index += 1;
+            continue;
+        }
+        if (arg === "--timestamp-granularity") {
+            const value = requireValue(argv, index);
+            if (value !== "segment" && value !== "word") {
+                throw new Error("--timestamp-granularity must be segment or word");
+            }
+            if (timestampGranularities.includes(value)) {
+                throw new Error(`duplicate timestamp granularity: ${value}`);
+            }
+            timestampGranularities.push(value);
             index += 1;
             continue;
         }
@@ -198,7 +252,29 @@ export function parseCsttArgs(argv) {
         throw new Error("usage: cstt FILE [-o TEXT_FILE] [-t]");
     if (stdout && outputPath)
         throw new Error("-t/--text cannot be combined with -o/--out");
-    return { inputPath, outputPath, stdout };
+    if (!CSTT_MODELS.includes(model)) {
+        throw new Error(`--model must be ${CSTT_MODELS.join(" or ")}`);
+    }
+    if (!/^[a-z]{2}$/iu.test(language))
+        throw new Error("--language must be an ISO-639-1 code");
+    if (prompt !== undefined && !prompt.trim())
+        throw new Error("--prompt must not be empty");
+    if (timestampGranularities.length && responseFormatExplicit && responseFormat !== "verbose_json") {
+        throw new Error("--timestamp-granularity requires --response-format verbose_json");
+    }
+    if (timestampGranularities.length && !responseFormatExplicit)
+        responseFormat = "verbose_json";
+    return {
+        inputPath,
+        outputPath,
+        stdout,
+        model: model,
+        language,
+        prompt,
+        temperature,
+        responseFormat,
+        timestampGranularities,
+    };
 }
 export function resolveCsttConfig(profiles) {
     return { apiKey: profiles.cstt?.apiKey?.trim() || undefined };
@@ -245,25 +321,40 @@ async function readAudioInput(path) {
         sha256: createHash("sha256").update(bytes).digest("hex"),
     };
 }
-function defaultOutputPath(inputPath) {
-    return join(dirname(inputPath), `${basename(inputPath, extname(inputPath))}.txt`);
+function defaultOutputPath(inputPath, responseFormat) {
+    const extension = responseFormat === "text" ? ".txt" : ".json";
+    return join(dirname(inputPath), `${basename(inputPath, extname(inputPath))}${extension}`);
 }
-function buildBaseEvent(requestId, recordedAt, attempt, audio) {
+function buildBaseEvent(requestId, recordedAt, attempt, audio, args) {
     return {
         version: 1,
         recorded_at: recordedAt.toISOString(),
         source: "cstt",
         request_id: requestId,
         attempt,
-        config: { endpoint: CSTT_ENDPOINT, model: CSTT_MODEL, language: CSTT_LANGUAGE },
+        config: {
+            endpoint: CSTT_ENDPOINT,
+            model: args.model,
+            language: args.language,
+            response_format: args.responseFormat,
+            temperature: args.temperature,
+            timestamp_granularities: args.timestampGranularities,
+        },
         input: { sha256: audio.sha256, bytes: audio.bytes.length, media_type: audio.mediaType },
     };
 }
-async function requestTranscription(fetchImpl, apiKey, audio, requestId, appendRaw, cancelSignal) {
+async function requestTranscription(fetchImpl, apiKey, audio, args, requestId, appendRaw, cancelSignal) {
     const form = new FormData();
     form.append("file", new Blob([audio.bytes], { type: audio.mediaType }), audio.filename);
-    form.append("model", CSTT_MODEL);
-    form.append("language", CSTT_LANGUAGE);
+    form.append("model", args.model);
+    form.append("language", args.language);
+    form.append("response_format", args.responseFormat);
+    form.append("temperature", String(args.temperature));
+    if (args.prompt !== undefined)
+        form.append("prompt", args.prompt);
+    for (const granularity of args.timestampGranularities) {
+        form.append("timestamp_granularities[]", granularity);
+    }
     await appendRaw(requestId, "request.json", JSON.stringify({
         version: 1,
         recorded_at: new Date().toISOString(),
@@ -272,8 +363,14 @@ async function requestTranscription(fetchImpl, apiKey, audio, requestId, appendR
         headers: { authorization: "[redacted]" },
         body: {
             file: { name: audio.filename, media_type: audio.mediaType, bytes: audio.bytes.length, sha256: audio.sha256 },
-            model: CSTT_MODEL,
-            language: CSTT_LANGUAGE,
+            model: args.model,
+            language: args.language,
+            response_format: args.responseFormat,
+            temperature: args.temperature,
+            ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+            ...(args.timestampGranularities.length
+                ? { timestamp_granularities: args.timestampGranularities }
+                : {}),
         },
     }, null, 2));
     const recordTransportError = async (error) => {
@@ -320,6 +417,11 @@ async function requestTranscription(fetchImpl, apiKey, audio, requestId, appendR
         if (!response.ok) {
             throw new CsttRequestError(`http_${response.status}`, groqErrorMessage(body, response.status), response.status, true);
         }
+        if (args.responseFormat === "text") {
+            if (!body.trim())
+                throw new CsttRequestError("empty_transcript", "Groq returned empty text", response.status, true);
+            return { text: body, output: body, httpStatus: response.status };
+        }
         let payload;
         try {
             payload = JSON.parse(body);
@@ -330,10 +432,15 @@ async function requestTranscription(fetchImpl, apiKey, audio, requestId, appendR
         if (!payload || typeof payload !== "object" || Array.isArray(payload) || typeof payload.text !== "string") {
             throw new CsttRequestError("invalid_response", "Groq response is missing the text field", response.status, false);
         }
-        const text = payload.text;
+        const result = payload;
+        const text = result.text;
         if (!text.trim())
             throw new CsttRequestError("empty_transcript", "Groq returned empty text", response.status, true);
-        return { text, httpStatus: response.status };
+        return {
+            text,
+            output: `${JSON.stringify(payload, null, 2)}\n`,
+            httpStatus: response.status,
+        };
     }
     catch (error) {
         await recordTransportError(error);
@@ -349,10 +456,18 @@ function printStatus(profiles) {
     printCsttValue("log:", colorPath(formatHomePath(csttRequestsPath())));
     console.log("commands: cstt FILE [-o TEXT_FILE] [-t] | config | version|-v | --help");
 }
-function printPreview(audio, outputPath, stdoutMode) {
+function printPreview(audio, args, outputPath) {
+    const stdoutMode = args.stdout;
     printCsttValue("endpoint:", colorUrl(CSTT_ENDPOINT), stdoutMode);
-    printCsttValue("model:", CSTT_MODEL, stdoutMode);
-    printCsttValue("language:", CSTT_LANGUAGE, stdoutMode);
+    printCsttValue("model:", args.model, stdoutMode);
+    printCsttValue("language:", args.language, stdoutMode);
+    printCsttValue("response:", args.responseFormat, stdoutMode);
+    printCsttValue("temperature:", String(args.temperature), stdoutMode);
+    if (args.timestampGranularities.length) {
+        printCsttValue("timestamps:", args.timestampGranularities.join(", "), stdoutMode);
+    }
+    if (args.prompt !== undefined)
+        printCsttValue("prompt:", args.prompt, stdoutMode);
     printCsttValue("input:", colorPath(formatHomePath(audio.path)), stdoutMode);
     printCsttValue("audio:", `${audio.bytes.length} bytes ${audio.mediaType}`, stdoutMode);
     printCsttValue("output:", outputPath ? colorPath(formatHomePath(outputPath)) : "stdout", stdoutMode);
@@ -367,14 +482,20 @@ function printCsttValue(label, value, stderr = false) {
 function printHelp() {
     console.log([
         "Usage:",
-        "  cstt FILE [-o TEXT_FILE] [-t]             # transcribe an audio file",
+        "  cstt FILE [-o FILE] [-t] [OPTIONS]         # transcribe an audio file",
         "  cstt config                               # configure the Groq API key",
         "  cstt version | -v                         # print package version",
         "  cstt help | -h | --help                  # show this help",
         "",
         "Options:",
-        "  -o, --out FILE   transcript path (default: sibling .txt file)",
-        "  -t, --text       write transcript to stdout",
+        "  -o, --out FILE   output path (default: sibling .txt or .json file)",
+        "  -t, --text       write transcript text to stdout",
+        "      --model ID   whisper-large-v3 or whisper-large-v3-turbo",
+        "      --language   ISO-639-1 language code (default: zh)",
+        "      --prompt     spelling or style hint (maximum 224 tokens)",
+        "      --temperature NUMBER  value from 0 to 1 (default: 0)",
+        "      --response-format FORMAT  json, text, or verbose_json (default: text)",
+        "      --timestamp-granularity TYPE  segment or word; repeatable",
         "",
         "Audio:",
         "  supported formats: flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav, webm",
