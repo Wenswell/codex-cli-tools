@@ -16,7 +16,7 @@ function sqliteExec(dbPath, args, input) {
     return new Promise((resolve, reject) => {
         const child = execFile("sqlite3", [...args, dbPath], (error, stdout, stderr) => {
             if (error) {
-                reject(new Error(stderr.trim() || error.message));
+                reject(new Error(stderr.trim() || error.message, { cause: error }));
                 return;
             }
             resolve(stdout);

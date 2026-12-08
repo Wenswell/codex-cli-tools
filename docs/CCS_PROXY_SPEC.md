@@ -85,6 +85,9 @@ The HTTP request boundary handles every async rejection and completes an error
 response before writing error events. Request metrics finish before error-event
 logging. If event logging fails, the handler reports the failure through stderr
 in `proxy-runtime.log`; the process keeps serving other requests.
+Upstream transport failures also write the original stack, system codes, and
+nested causes to this runtime log. HTTP responses and request records keep the
+existing summaries.
 
 Status and watch read runtime information independently of `profiles.json`.
 Required configuration errors appear on a separate `config:` line with exit

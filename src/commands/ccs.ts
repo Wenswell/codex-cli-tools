@@ -1360,10 +1360,10 @@ async function fetchModels(name: string, profile: Profile): Promise<{ url: strin
     });
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(`GET ${url} timed out after ${modelsHttpTimeoutMs / 1000}s`);
+      throw new Error(`GET ${url} timed out after ${modelsHttpTimeoutMs / 1000}s`, { cause: error });
     }
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`GET ${url} failed: ${message}`);
+    throw new Error(`GET ${url} failed: ${message}`, { cause: error });
   } finally {
     clearTimeout(timeout);
   }
@@ -1375,8 +1375,8 @@ async function fetchModels(name: string, profile: Profile): Promise<{ url: strin
   let payload: unknown;
   try {
     payload = await response.json();
-  } catch {
-    throw new Error(`GET ${url} returned invalid JSON`);
+  } catch (error) {
+    throw new Error(`GET ${url} returned invalid JSON`, { cause: error });
   }
 
   const models = parseModelsResponse(payload);

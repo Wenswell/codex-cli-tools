@@ -5,7 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { rejectRemovedYesFlags } from "../lib/confirm.js";
 import { ensureDir } from "../lib/fs.js";
 import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
-import { colorPath, colorUrl, printKeyValue } from "../lib/output.js";
+import { colorPath, colorUrl, formatError, printKeyValue } from "../lib/output.js";
 import { codexToolsCacheDir, formatHomePath, homeDir, profilesPath } from "../lib/paths.js";
 import { assertProfile, cimgConfig, currentProfileName, profileFor, profilesOf, readProfiles, writeProfiles } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
@@ -123,6 +123,11 @@ export async function runCimg(argv, overrides = {}) {
         progress.stop();
         const completedAt = dependencies.now();
         const normalized = normalizeError(error);
+        await dependencies.appendRaw(requestId, "error.json", JSON.stringify({
+            recorded_at: completedAt.toISOString(),
+            error: normalized,
+            detail: formatError(error),
+        }, null, 2));
         await dependencies.appendEvent({
             ...baseEvent,
             recorded_at: completedAt.toISOString(),
@@ -397,15 +402,11 @@ async function requestImage(fetchImpl, endpoint, apiKey, args, inputs, requestId
         });
     }
     catch (error) {
-        await appendRaw(requestId, "error.json", JSON.stringify({
-            recorded_at: new Date().toISOString(),
-            error: normalizeError(error),
-        }, null, 2));
         if (cancelSignal.aborted) {
             throw new CimgCanceledError();
         }
         if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-            throw new Error("image request timed out after 300 seconds");
+            throw new Error("image request timed out after 300 seconds", { cause: error });
         }
         throw error;
     }
@@ -458,7 +459,7 @@ async function requestImage(fetchImpl, endpoint, apiKey, args, inputs, requestId
             imageResponse = await fetchImpl(imageURL, { signal: AbortSignal.any([cancelSignal, timeoutSignal]) });
         }
         catch (error) {
-            throw new Error(`image URL download failed: ${normalizeError(error).message}`);
+            throw new Error("image URL download failed", { cause: error });
         }
         if (!imageResponse.ok) {
             throw new CimgHttpError(imageResponse.status, "image_download_failed", `image URL download failed with HTTP ${imageResponse.status}`);

@@ -1,4 +1,15 @@
-import { textBlue, textCyan, textGreen, textMagenta, padVisibleRight, textYellow, } from "./text.js";
+import { inspect } from "node:util";
+import { textBlue, textCyan, textGreen, textMagenta, textRed, padVisibleRight, textYellow, } from "./text.js";
+export function formatError(error) {
+    return typeof error === "string" ? error : inspect(error, {
+        depth: null,
+        maxArrayLength: null,
+        maxStringLength: null,
+    });
+}
+export function printError(tool, error) {
+    console.error(`${textRed(`${tool}:`)} ${formatError(error)}`);
+}
 export function printKeyValue(label, value, width = 8) {
     console.log(`${padVisibleRight(label, width)} ${value}`);
 }

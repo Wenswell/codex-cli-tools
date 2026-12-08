@@ -14,7 +14,7 @@ import { claudeSettingsPath, codexConfigPath, codexToolsCacheDir, formatHomePath
 import { colorPlatform, writePlatformConnection } from "../lib/platforms.js";
 import { readTextIfExists, writeTextFile, writeTextFileAtomic } from "../lib/fs.js";
 import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
-import { colorCount, colorName, colorPath, colorUrl, printKeyValue } from "../lib/output.js";
+import { colorCount, colorName, colorPath, colorUrl, printError, printKeyValue } from "../lib/output.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { createLiveViewController, runLiveView } from "../lib/live-view.js";
 import { assertProfile, configObject, currentProfileName, profileFor, profilesOf, proxyRouteConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
@@ -1678,6 +1678,7 @@ async function proxyThroughActiveUpstreamPassthrough(request, upstream, body, ga
         }
         const message = error instanceof Error ? error.message : String(error);
         const code = isFetchFailedError(error) ? "upstream_fetch_failed" : "upstream_error";
+        printError("ccs proxy", error);
         const failureSummary = proxyFailureSummaryFromError(code, error);
         const attempt = currentProxyAttemptRecord(attemptState);
         attempt.client_http_status = NON_STREAM_STATUS_CODE;
@@ -1826,6 +1827,7 @@ async function proxyThroughActiveUpstreamStatusRetry(request, initialUpstream, b
             }
             const message = error instanceof Error ? error.message : String(error);
             const code = isFetchFailedError(error) ? "upstream_fetch_failed" : "upstream_error";
+            printError("ccs proxy", error);
             const failureSummary = proxyFailureSummaryFromError(code, error);
             const attempt = currentProxyAttemptRecord(attemptState);
             attempt.client_http_status = NON_STREAM_STATUS_CODE;
@@ -3424,7 +3426,7 @@ async function serveProxy(options) {
                 });
             }
         })().catch((error) => {
-            console.error(`ccs proxy: request handler failed: ${error instanceof Error ? error.message : String(error)}`);
+            printError("ccs proxy: request handler failed", error);
         });
     });
     await new Promise((resolve, reject) => {

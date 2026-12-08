@@ -13,16 +13,14 @@ export class ClvmRuntimeError extends Error {
     statusText;
     body;
     raw;
-    causeDetail;
     constructor(code, message, options = {}) {
-        super(message);
+        super(message, { cause: options.cause });
         this.name = "ClvmRuntimeError";
         this.code = code;
         this.status = options.status;
         this.statusText = options.statusText;
         this.body = options.body;
         this.raw = options.raw;
-        this.causeDetail = options.cause === undefined ? undefined : errorCauseDetail(options.cause);
     }
 }
 export class ClashApi {
@@ -95,7 +93,7 @@ export function clvmErrorDetail(error) {
             message: error.message,
             status: error.status,
             statusText: error.statusText,
-            cause: error.causeDetail,
+            cause: error.cause === undefined ? undefined : errorCauseDetail(error.cause),
         };
     }
     return {

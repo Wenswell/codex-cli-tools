@@ -3,7 +3,7 @@ import { access, chmod, mkdir, readFile, stat, writeFile } from "node:fs/promise
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { formatDurationMs } from "../lib/format.js";
-import { colorPath, colorUrl } from "../lib/output.js";
+import { colorPath, colorUrl, formatError } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath } from "../lib/paths.js";
 import { csttConfig, readProfiles, writeProfiles, type CsttConfig, type ProfilesFile } from "../lib/profiles.js";
@@ -497,6 +497,7 @@ async function requestTranscription(
     await appendRaw(requestId, "error.json", JSON.stringify({
       recorded_at: new Date().toISOString(),
       error: normalizeCsttError(error),
+      detail: formatError(error),
     }, null, 2));
   };
 
@@ -512,8 +513,8 @@ async function requestTranscription(
     const failure = cancelSignal.aborted
       ? new CsttCanceledError()
       : error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
-        ? new CsttRequestError("timeout", "Groq transcription timed out after 60 seconds", null, true)
-        : new CsttRequestError("network_error", normalizeMessage(error instanceof Error ? error.message : String(error)), null, true);
+        ? new CsttRequestError("timeout", "Groq transcription timed out after 60 seconds", null, true, { cause: error })
+        : new CsttRequestError("network_error", error instanceof Error ? error.message : String(error), null, true, { cause: error });
     await recordTransportError(failure);
     throw failure;
   }
@@ -524,9 +525,10 @@ async function requestTranscription(
   } catch (error) {
     const failure = new CsttRequestError(
       "network_error",
-      normalizeMessage(error instanceof Error ? error.message : String(error)),
+      error instanceof Error ? error.message : String(error),
       response.status,
       true,
+      { cause: error },
     );
     await recordTransportError(failure);
     throw failure;
@@ -785,8 +787,9 @@ class CsttRequestError extends Error {
     message: string,
     readonly httpStatus: number | null,
     readonly retryable: boolean,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "CsttRequestError";
   }
 }

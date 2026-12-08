@@ -93,7 +93,8 @@ export function parseProfiles(text: string, label = "profiles.json"): ProfilesFi
     return parseJsonObject(text);
   } catch (error) {
     const message = error instanceof SyntaxError ? "invalid JSON" : error instanceof Error ? error.message : String(error);
-    throw new Error(`invalid ${label}: ${message}`, { cause: error });
+    // JSON parser messages may quote secret values from the input.
+    throw new Error(`invalid ${label}: ${message}`, error instanceof SyntaxError ? undefined : { cause: error });
   }
 }
 

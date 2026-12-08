@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { runCodexCommand } from "../commands/cx.js";
-import { textRed } from "../lib/text.js";
+import { printError } from "../lib/output.js";
 import { startUsage } from "../lib/usage.js";
 startUsage("cx", process.argv.slice(2));
 runCodexCommand(process.argv.slice(2)).catch((error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`${textRed("cx:")} ${message}`);
+    printError("cx", error);
     process.exitCode = 1;
 });

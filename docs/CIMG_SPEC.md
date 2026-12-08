@@ -67,6 +67,11 @@ removed. Both response files redact authorization, cookie, token, secret,
 password, and API-key fields. The directory uses mode `0700` and files use mode
 `0600`.
 
+`error.json` keeps the normalized error plus a `detail` string containing the
+original stack, system codes, and nested causes. CLI stderr shows these details
+for API and image-download failures. Errors that add download or timeout context
+retain the original error as `cause`.
+
 ## Acceptance Criteria
 
 - No `--image` uses the existing JSON generation request.

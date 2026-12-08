@@ -43,7 +43,7 @@ function runSsh(args, stdin) {
         const child = spawn("ssh", args, { stdio: [stdin === null ? "ignore" : "pipe", "pipe", "inherit"] });
         const chunks = [];
         child.stdout.on("data", (chunk) => chunks.push(chunk));
-        child.on("error", (error) => reject(new Error(`ssh failed to start: ${error.message}`)));
+        child.on("error", reject);
         child.on("close", (code) => resolve({ code: code ?? 255, stdout: Buffer.concat(chunks).toString("utf8") }));
         if (stdin !== null) {
             child.stdin.on("error", () => { });

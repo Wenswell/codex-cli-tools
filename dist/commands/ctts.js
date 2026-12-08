@@ -4,7 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { rejectRemovedYesFlags } from "../lib/confirm.js";
 import { formatDurationMs } from "../lib/format.js";
-import { colorPath, colorUrl, printKeyValue } from "../lib/output.js";
+import { colorPath, colorUrl, formatError, printKeyValue } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath, homeDir } from "../lib/paths.js";
 import { cttsConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
@@ -461,6 +461,7 @@ async function requestAudio(fetchImpl, config, args, referenceId, requestId, app
         await appendRaw(requestId, "error.json", JSON.stringify({
             recorded_at: new Date().toISOString(),
             error: normalizeCttsError(error),
+            detail: formatError(error),
         }, null, 2));
     };
     let response;
@@ -480,7 +481,7 @@ async function requestAudio(fetchImpl, config, args, referenceId, requestId, app
         const failure = cancelSignal.aborted
             ? new CttsCanceledError()
             : error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
-                ? new Error("Fish TTS request timed out after 120 seconds")
+                ? new Error("Fish TTS request timed out after 120 seconds", { cause: error })
                 : error;
         await recordTransportError(failure);
         throw failure;

@@ -21,7 +21,6 @@ export class ClvmRuntimeError extends Error {
   readonly statusText?: string;
   readonly body?: string;
   readonly raw?: unknown;
-  readonly causeDetail?: { name: string; message: string };
 
   constructor(
     code: ClvmErrorCode,
@@ -34,14 +33,13 @@ export class ClvmRuntimeError extends Error {
       cause?: unknown;
     } = {},
   ) {
-    super(message);
+    super(message, { cause: options.cause });
     this.name = "ClvmRuntimeError";
     this.code = code;
     this.status = options.status;
     this.statusText = options.statusText;
     this.body = options.body;
     this.raw = options.raw;
-    this.causeDetail = options.cause === undefined ? undefined : errorCauseDetail(options.cause);
   }
 }
 
@@ -130,7 +128,7 @@ export function clvmErrorDetail(error: unknown): ClvmErrorDetail {
       message: error.message,
       status: error.status,
       statusText: error.statusText,
-      cause: error.causeDetail,
+      cause: error.cause === undefined ? undefined : errorCauseDetail(error.cause),
     };
   }
 

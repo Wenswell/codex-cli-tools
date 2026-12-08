@@ -54,6 +54,10 @@ in the command-specific specifications.
 - Async service callbacks own terminal rejection handling. Complete responses
   and request accounting before error-event logging; report logging failures
   through the runtime's stderr. One-shot failures return a non-zero exit code.
+- Propagate original runtime errors. Add context only when useful and retain the
+  original with native `ErrorOptions.cause`. CLI failure output uses Node
+  `util.inspect` to show stacks, system codes, nested causes, and aggregate errors.
+  Keep shared configuration syntax errors free of source excerpts containing secrets.
 
 ## Runtime Logging
 

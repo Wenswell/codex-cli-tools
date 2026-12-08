@@ -21,6 +21,30 @@ const configuredProfiles = async () => ({
   },
 });
 
+test("cstt retains the original transport cause through retry and private diagnostics", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cstt-transport-"));
+  const input = join(directory, "voice.wav");
+  const original = new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) });
+  const raw = [];
+  let requests = 0;
+  try {
+    await writeFile(input, "audio");
+    await assert.rejects(captureStdout(() => runCstt([input], {
+      profiles,
+      confirm: async () => true,
+      delay: async () => {},
+      appendEvent: async () => {},
+      appendRaw: async (_id, name, content) => { if (name === "error.json") raw.push(JSON.parse(content)); },
+      fetch: async () => { requests += 1; throw original; },
+    })), (error) => error.cause === original);
+    assert.equal(requests, 2);
+    assert.equal(raw.length, 2);
+    for (const entry of raw) assert.match(entry.detail, /ENOTFOUND/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("cstt accepts API key and transcription defaults in profiles", () => {
   assert.deepEqual(parseProfiles(JSON.stringify({
     cstt: { apiKey, model: "whisper-large-v3", language: "en", prompt: "Use names" },

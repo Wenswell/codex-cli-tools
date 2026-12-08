@@ -3,14 +3,14 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { confirmApply, rejectRemovedYesFlags } from "../lib/confirm.js";
 import { readTextIfExists, writeTextFile } from "../lib/fs.js";
-import { printKeyValue } from "../lib/output.js";
+import { printError, printKeyValue } from "../lib/output.js";
 import { clvmConfigPath, codexToolsConfigDir, formatHomePath } from "../lib/paths.js";
 import { createLiveViewController } from "../lib/live-view.js";
 import { createTextStyle, type TextStyle } from "../lib/style.js";
 import { maskSecret, textBlue, textBold, textDim, textGreen, textRed } from "../lib/text.js";
 import { fitCommandsLine as fitTerminalCommandsLine, terminalColumns } from "../lib/terminal.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
-import { ClashApi } from "./clvm/api.js";
+import { ClashApi, ClvmRuntimeError } from "./clvm/api.js";
 import {
   buildRuntimeConfig,
   domainMatches,
@@ -581,6 +581,7 @@ async function runStatus(config: RuntimeConfig): Promise<void> {
       printMonitorResult(await sampleOnce(config), config);
     } catch (error) {
       process.exitCode = 1;
+      if (error instanceof ClvmRuntimeError && error.code === "fetch_failed") printError("clvm", error);
       const failure = buildMonitorFailure(error, undefined, config.rawArchive);
       await recordClvmFailure("status", config, failure);
       printMonitorFailure(failure, config);
@@ -602,6 +603,7 @@ async function runStatus(config: RuntimeConfig): Promise<void> {
     printMonitorResult(result, config);
   } catch (error) {
     process.exitCode = 1;
+    if (error instanceof ClvmRuntimeError && error.code === "fetch_failed") printError("clvm", error);
     const failure = buildMonitorFailure(error, undefined, config.rawArchive);
     await recordClvmFailure("status", config, failure);
     printKeyValue("status:", formatUnavailableStatus(failure, style), 12);
@@ -689,6 +691,7 @@ async function runMonitor(config: RuntimeConfig): Promise<void> {
 
         await wait(nextAlignedDelay(config.intervalMs));
       } catch (error) {
+        if (error instanceof ClvmRuntimeError && error.code === "fetch_failed") printError("clvm", error);
         retryAttempt += 1;
         const retryIntervalMs = nextClvmRetryInterval(config.intervalMs, retryAttempt);
         const failure = buildMonitorFailure(error, buildRetryState(retryAttempt, retryIntervalMs), config.rawArchive);

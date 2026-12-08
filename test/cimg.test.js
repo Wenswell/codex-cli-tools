@@ -33,6 +33,32 @@ const profiles = async () => ({
   },
 });
 
+test("cimg preserves transport causes for API calls and image downloads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cimg-transport-"));
+  const original = new TypeError("fetch failed", { cause: Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" }) });
+  try {
+    for (const download of [false, true]) {
+      const raw = new Map();
+      let requests = 0;
+      await assert.rejects(captureStdout(() => runCimg(["-p", "scene", "-o", join(directory, "image.png")], {
+        profiles,
+        confirm: async () => true,
+        appendEvent: async () => {},
+        appendRaw: async (_id, name, content) => { raw.set(name, JSON.parse(content)); },
+        fetch: async () => {
+          requests += 1;
+          if (download && requests === 1) return new Response(JSON.stringify({ data: [{ url: "https://images.example.test/image.png" }] }));
+          throw original;
+        },
+      })), (error) => download ? error.cause === original : error === original);
+      assert.match(raw.get("error.json").detail, /CERT_HAS_EXPIRED/);
+      assert.match(raw.get("error.json").detail, /\bat /);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("cimg no-argument output shows active state and compact commands", async () => {
   const output = await captureStdout(() => runCimg([], { profiles }));
   assert.match(output, /^profile:\s+test$/m);

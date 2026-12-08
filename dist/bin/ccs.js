@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { runCcs } from "../commands/ccs.js";
 import { PromptCancelledError } from "../lib/prompt.js";
-import { textRed } from "../lib/text.js";
+import { printError } from "../lib/output.js";
 import { startUsage } from "../lib/usage.js";
 startUsage("ccs", process.argv.slice(2));
 runCcs(process.argv.slice(2)).catch((error) => {
@@ -9,7 +9,6 @@ runCcs(process.argv.slice(2)).catch((error) => {
         process.exitCode = error.interrupted ? 130 : 0;
         return;
     }
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`${textRed("ccs:")} ${message}`);
+    printError("ccs", error);
     process.exitCode = 1;
 });

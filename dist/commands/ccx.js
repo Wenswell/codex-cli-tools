@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { printError } from "../lib/output.js";
 import { flushUsage } from "../lib/usage.js";
 import { textBold, textRed } from "../lib/text.js";
 import { isVersionArgument, printToolVersion, toolNameFromArgv } from "../lib/version.js";
@@ -31,11 +32,11 @@ export function runClaude(args, options = {}) {
         stdio: "inherit",
     });
     child.on("error", (error) => {
+        printError(toolName, error);
         if (error.code === "ENOENT") {
             console.error(`${textRed("error:")} claude command not found.`);
             process.exit(127);
         }
-        console.error(`${textRed("error:")} failed to run claude: ${error.message}`);
         process.exit(1);
     });
     child.on("exit", (code, signal) => {

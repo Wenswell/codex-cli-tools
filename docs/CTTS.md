@@ -63,7 +63,9 @@ The same request ID identifies private diagnostics under
 body, including the text and reference ID, with the authorization header
 redacted. `response.json` stores sanitized response headers and either audio
 byte count and SHA-256 or the sanitized API error body. `error.json` stores
-normalized transport and cancellation errors. Directories use mode `0700` and
+normalized transport and cancellation errors plus a `detail` string with the
+original stack, system codes, and nested causes. CLI stderr displays the original
+error with the same details. Directories use mode `0700` and
 files use mode `0600`. Raw diagnostic files remain with each request ID. Status
 and request previews show the JSONL path; completion and failure show the raw
 directory.

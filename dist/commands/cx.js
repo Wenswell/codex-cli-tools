@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { flushUsage } from "../lib/usage.js";
-import { colorName, colorUrl, printKeyValue } from "../lib/output.js";
+import { colorName, colorUrl, printError, printKeyValue } from "../lib/output.js";
 import { maskSecret, textBold, textDim, textRed } from "../lib/text.js";
 import { isVersionArgument, printToolVersion, toolNameFromArgv } from "../lib/version.js";
 import { recordProfileUsage } from "../lib/profile-usage.js";
@@ -32,11 +32,11 @@ function runCodexSearch(args, options = {}) {
         env: options.env,
     });
     child.on("error", (error) => {
+        printError(toolName, error);
         if (error.code === "ENOENT") {
             console.error(`${textRed("error:")} codex command not found. Install it with: pnpm add -g @openai/codex`);
             process.exit(127);
         }
-        console.error(`${textRed("error:")} failed to run codex: ${error.message}`);
         process.exit(1);
     });
     child.on("exit", (code, signal) => {

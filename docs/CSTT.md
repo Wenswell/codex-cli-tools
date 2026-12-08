@@ -71,5 +71,7 @@ parameters, the prompt, and audio filename, with the authorization header
 redacted; it records the file hash and size without copying audio bytes.
 `response.json` stores sanitized response headers and the Groq response,
 including transcript text and timestamp data. `error.json` stores normalized
-transport errors. Directories use mode `0700`, files use mode `0600`, and raw
-records remain with each request ID.
+transport errors plus a `detail` string with the original stack, system codes,
+and nested causes. Retried transport errors retain the original `cause`, and
+terminal failures show these details on stderr. Directories use mode `0700`,
+files use mode `0600`, and raw records remain with each request ID.

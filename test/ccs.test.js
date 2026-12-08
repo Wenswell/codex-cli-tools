@@ -63,6 +63,7 @@ test("ccs isolates invalid profiles and preserves unrelated configuration when s
 });
 
 test("ccs proxy contains configuration failures to their requests and recovers without restart", async () => {
+  const unavailableUrl = `http://127.0.0.1:${await reservePort()}`;
   let releasePending;
   let pendingStarted;
   const pendingRequest = new Promise((resolve) => { pendingStarted = resolve; });
@@ -76,7 +77,7 @@ test("ccs proxy contains configuration failures to their requests and recovers w
   });
   const document = {
     current: { codex: "good", claude: "broken" },
-    profiles: { codex: { good: { baseURL: baseUrl, apiKey: "proxy-key" }, broken: { apiKey: 1 } }, claude: false },
+    profiles: { codex: { good: { baseURL: baseUrl, apiKey: "proxy-key" }, broken: { apiKey: 1 }, down: { baseURL: unavailableUrl, apiKey: "proxy-key" } }, claude: false },
     cstt: { model: 1 },
     cimg: false,
     proxy: { search: { enabled: "invalid" }, compact: { enabled: true, profile: 1 } },
@@ -122,7 +123,11 @@ test("ccs proxy contains configuration failures to their requests and recovers w
 
     const malformed = '{"cstt":{"apiKey":"private-key"},';
     await writeFile(profilesFile, malformed);
-    await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy", "restart"], home, env), /invalid profiles\.json: invalid JSON/);
+    await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy", "restart"], home, env), (error) => {
+      assert.match(error.stderr, /invalid profiles\.json: invalid JSON/);
+      assert.equal(error.stderr.includes("private-key"), false);
+      return true;
+    });
     await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy"], home, env), (error) => {
       assert.equal(error.cause.code, 1);
       assert.match(error.stdout, /config: invalid profiles\.json: invalid JSON/);
@@ -140,6 +145,14 @@ test("ccs proxy contains configuration failures to their requests and recovers w
 
     await writeFile(profilesFile, JSON.stringify(document));
     assert.equal((await request()).status, 200);
+    assert.ok((await request("/normal", { "x-ccs-profile": "down" })).status >= 500);
+    await assert.rejects(runCcs(["dist/bin/ccs.js", "models", "down"], home, env), (error) => {
+      assert.equal(error.cause.code, 1);
+      assert.match(error.stderr, /ECONNREFUSED/);
+      assert.match(error.stderr, /\[cause\]/);
+      return true;
+    });
+    assert.match(await readFile(join(stateRoot, "proxy-runtime.log"), "utf8"), /ECONNREFUSED/);
     assert.equal((await health()).pid, initialHealth.pid);
     const state = JSON.parse(await readFile(join(stateRoot, "proxy.json"), "utf8"));
     assert.ok(state.metrics.total_requests >= 10);

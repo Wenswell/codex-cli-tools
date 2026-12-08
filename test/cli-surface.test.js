@@ -29,6 +29,67 @@ test("all public tools support dedicated help commands", async () => {
   }
 });
 
+test("CLI failure exits preserve deep causes, aggregate errors, system codes, and stacks", async () => {
+  const home = await mkdtemp(join(tmpdir(), "cli-errors-home-"));
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const dns = Object.assign(new Error('getaddrinfo ENOTFOUND api.example.test'), { code: 'ENOTFOUND', syscall: 'getaddrinfo' });
+    const tls = Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' });
+    let failure = new AggregateError([dns, tls], 'all connections failed');
+    for (let i = 0; i < 4; i += 1) failure = new TypeError('fetch failed', { cause: failure });
+    const readFile = fs.promises.readFile;
+    fs.promises.readFile = async (file, ...args) => {
+      if (/profiles\\.json$|clvm\\.json$|fixture\\.env\\.example$/.test(String(file))) throw failure;
+      return readFile(file, ...args);
+    };
+    const access = fs.promises.access;
+    fs.promises.access = async (file, ...args) => {
+      if (String(file).endsWith('/old-path')) throw failure;
+      return access(file, ...args);
+    };
+    syncBuiltinESMExports();
+  `;
+  try {
+    for (const [tool, entrypoint] of publicTools.filter(([tool]) => !["ccx", "ccxs"].includes(tool))) {
+      const args = ["cx", "cxx", "cxxs"].includes(tool) ? ["run", "fixture"]
+        : tool === "senv" ? ["--source", join(home, "fixture.env.example"), "--target", join(home, "fixture.env")]
+          : tool === "codex-rename" ? [join(home, "old-path"), join(home, "new-path")] : [];
+      await assert.rejects(execNodeStdout(["--import", `data:text/javascript,${encodeURIComponent(preload)}`, join(repoRoot, entrypoint), ...args], {
+        cwd: repoRoot,
+        env: { ...process.env, HOME: home, XDG_CACHE_HOME: join(home, ".cache"), NO_COLOR: "1" },
+      }), (error) => {
+        assert.equal(error.cause.code, 1, tool);
+        for (const expected of [/TypeError: fetch failed/, /AggregateError: all connections failed/, /ENOTFOUND/, /CERT_HAS_EXPIRED/, /getaddrinfo/, /\bat /]) {
+          assert.match(error.stderr, expected, tool);
+        }
+        return true;
+      });
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("wrapper spawn errors retain native diagnostics and command-not-found exit codes", async () => {
+  const binDir = await mkdtemp(join(tmpdir(), "cli-missing-bin-"));
+  try {
+    for (const tool of ["cx", "cxx", "cxxs", "ccx", "ccxs"]) {
+      await assert.rejects(execNodeStdout([join(repoRoot, packageJson.bin[tool])], {
+        cwd: repoRoot,
+        env: { ...process.env, PATH: binDir, NO_COLOR: "1" },
+      }), (error) => {
+        assert.equal(error.cause.code, 127);
+        assert.match(error.stderr, /ENOENT/);
+        assert.match(error.stderr, /command not found/);
+        return true;
+      });
+    }
+  } finally {
+    await rm(binDir, { recursive: true, force: true });
+  }
+});
+
 test("Claude wrappers keep their no-argument forwarding behavior", async () => {
   const binDir = await mkdtemp(join(tmpdir(), "cli-surface-claude-bin-"));
   const claudePath = join(binDir, "claude");

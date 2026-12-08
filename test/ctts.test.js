@@ -328,6 +328,26 @@ test("ctts reports Fish API errors without writing audio", async () => {
   }
 });
 
+test("ctts preserves the original transport error in the failure and private diagnostics", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ctts-transport-"));
+  const original = new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+  const raw = new Map();
+  try {
+    await assert.rejects(captureStdout(() => runCtts(["-t", "hello", "-o", join(directory, "voice.mp3")], {
+      profiles,
+      confirm: async () => true,
+      appendEvent: async () => {},
+      appendRaw: async (_id, name, content) => { raw.set(name, JSON.parse(content)); },
+      fetch: async () => { throw original; },
+    })), (error) => error === original);
+    assert.match(raw.get("error.json").detail, /ECONNREFUSED/);
+    assert.match(raw.get("error.json").detail, /\[cause\]/);
+    assert.match(raw.get("error.json").detail, /\bat /);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("ctts config requires a terminal and writes nothing without one", async () => {
   let writes = 0;
   const output = await captureStdout(() => runCtts(["config"], {

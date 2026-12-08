@@ -454,6 +454,28 @@ test("records unavailable status when connections payload is invalid", async () 
   }
 });
 
+test("clvm preserves connection errors on stderr while JSON stdout stays parseable", async () => {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  const home = await mkdtemp(join(tmpdir(), "clvm-network-"));
+  try {
+    await assert.rejects(runClvmCommand(home, ["--json", "--domain", "example.com", "--base-url", `http://127.0.0.1:${port}`]), (error) => {
+      assert.equal(error.cause.code, 1);
+      assert.match(error.stderr, /ECONNREFUSED/);
+      assert.match(error.stderr, /\[cause\]/);
+      assert.match(error.stderr, /\bat /);
+      const result = JSON.parse(error.stdout);
+      assert.equal(result.ok, false);
+      assert.equal(result.error.code, "fetch_failed");
+      return true;
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("omits clvm http error response body by default", async () => {
   const server = createServer((req, res) => {
     if (req.url === "/connections" && req.method === "GET") {

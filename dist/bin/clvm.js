@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { runClvm } from "../commands/clvm.js";
-import { textRed } from "../lib/text.js";
+import { printError } from "../lib/output.js";
 import { startUsage } from "../lib/usage.js";
 startUsage("clvm", process.argv.slice(2));
 runClvm(process.argv.slice(2)).catch((error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`${textRed("clvm:")} ${message}`);
+    printError("clvm", error);
     process.exitCode = 1;
 });
