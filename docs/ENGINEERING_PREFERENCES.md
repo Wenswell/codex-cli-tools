@@ -40,6 +40,18 @@ in the command-specific specifications.
 - Apply rechecks the preview source, writes only the previewed target, verifies
   the result, and reports backups and verification.
 
+## Error Boundaries
+
+- Shared configuration readers validate JSON syntax and root shape. Consumers
+  validate only the sections, platforms, and records required by their operation.
+- Contain configuration failures to the dependent operation or request. Preserve
+  independently valid results, existing files, running services, and other active
+  requests. Report the affected file and field with a useful correction, keeping
+  credentials private.
+- Module edits preserve unrelated configuration fields and values. Validate the
+  intended target before applying changes; whole-file imports validate the whole
+  target. Malformed required data remains an explicit error for its consumers.
+
 ## Runtime Logging
 
 - Every new third-party or external API integration must include per-request

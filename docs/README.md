@@ -28,6 +28,11 @@ This directory owns detailed operation guides and implementation contracts.
 | [cimg specification](./CIMG_SPEC.md) | Image generation, editing inputs, requests, outputs, and lifecycle records |
 | [CCS proxy specification](./CCS_PROXY_SPEC.md) | Proxy lifecycle, routing, policies, request records, and status views |
 
+## Active plans
+
+- [Error isolation](./plans/ERROR_ISOLATION.md): shared configuration validation,
+  command dependencies, and failure boundaries.
+
 ## Ownership
 
 - Keep the root README focused on introduction, quick start, and documentation links.
@@ -36,5 +41,7 @@ This directory owns detailed operation guides and implementation contracts.
 - Document command-specific behavior and schemas in the owning specification.
 - Use tests and Git history for completed implementation details; do not retain
   completed plans or audits as current documentation.
+- Keep active implementation plans in `docs/plans/`; remove them after moving
+  lasting contracts into their owning guides or specifications.
 - Add a new document only when its subject has a distinct long-term owner and
   cannot be stated clearly in an existing document.
