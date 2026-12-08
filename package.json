@@ -1,6 +1,6 @@
 {
   "name": "codex-tools",
-  "version": "0.8.21",
+  "version": "0.8.22",
   "description": "Personal Codex CLI helpers",
   "type": "module",
   "bin": {
