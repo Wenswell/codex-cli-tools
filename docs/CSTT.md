@@ -1,10 +1,15 @@
 # cstt
 
 `cstt` transcribes one local audio file through Groq's
-`POST /openai/v1/audio/transcriptions` endpoint. It uses
+`POST /openai/v1/audio/transcriptions` endpoint. By default, it uses
 `whisper-large-v3-turbo`, language `zh`, and a 60-second timeout per request.
-Run `cstt config` to store the Groq API key in the private
-`~/.config/codex-tools/profiles.json` file.
+Run `cstt config` to store the Groq API key and default model, language, and
+prompt in the private `~/.config/codex-tools/profiles.json` file.
+
+`cstt config` prompts for the API key, Whisper model, default language, and
+default prompt. Press Enter to keep an existing value. Enter `-` for the prompt
+to clear it. Command-line `--model`, `--language`, and `--prompt` values take
+precedence for one request.
 
 ```bash
 cstt recording.m4a
@@ -26,7 +31,8 @@ are preserved.
 `--model` accepts `whisper-large-v3` or `whisper-large-v3-turbo` (default).
 `--language` accepts an ISO-639-1 code (default `zh`), `--prompt` supplies a
 spelling or style hint (up to 224 tokens), and `--temperature` accepts `0` to
-`1` (default `0`). `--response-format` accepts `text`, `json`, or `verbose_json`
+`1` (default `0`).
+`--response-format` accepts `text`, `json`, or `verbose_json`
 (default `text`). Text is saved as `.txt`; JSON formats save the complete
 response as `.json`. With `-t`, cstt writes only the transcript text.
 

@@ -4,7 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl } from "../lib/output.js";
-import { isInteractive, input } from "../lib/prompt.js";
+import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath } from "../lib/paths.js";
 import { readProfiles, writeProfiles } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
@@ -64,9 +64,9 @@ export async function runCstt(argv, overrides = {}) {
         await runCsttConfig(await dependencies.profiles(), dependencies.writeProfiles);
         return;
     }
-    const args = parseCsttArgs(argv);
     const profiles = await dependencies.profiles();
     const config = resolveCsttConfig(profiles);
+    const args = parseCsttArgs(argv, config);
     if (!config.apiKey)
         throw new Error("Groq API key is missing; run cstt config");
     const audio = await readAudioInput(args.inputPath);
@@ -172,13 +172,13 @@ export async function runCstt(argv, overrides = {}) {
         process.off("SIGINT", cancelRequest);
     }
 }
-export function parseCsttArgs(argv) {
+export function parseCsttArgs(argv, defaults = {}) {
     let inputPath;
     let outputPath;
     let stdout = false;
-    let model = CSTT_MODEL;
-    let language = CSTT_LANGUAGE;
-    let prompt;
+    let model = defaults.model ?? CSTT_MODEL;
+    let language = (defaults.language ?? CSTT_LANGUAGE).toLowerCase();
+    let prompt = defaults.prompt;
     let temperature = 0;
     let responseFormat = "text";
     let responseFormatExplicit = false;
@@ -277,7 +277,13 @@ export function parseCsttArgs(argv) {
     };
 }
 export function resolveCsttConfig(profiles) {
-    return { apiKey: profiles.cstt?.apiKey?.trim() || undefined };
+    const config = profiles.cstt ?? {};
+    return {
+        apiKey: config.apiKey?.trim() || undefined,
+        model: config.model ?? CSTT_MODEL,
+        language: config.language ?? CSTT_LANGUAGE,
+        prompt: config.prompt,
+    };
 }
 export async function runCsttConfig(profiles, writeProfilesImpl = writeProfiles) {
     const data = profiles ?? await readProfiles();
@@ -293,7 +299,25 @@ export async function runCsttConfig(profiles, writeProfilesImpl = writeProfiles)
         mask: true,
         validate: (value) => value ? null : "API key is required",
     });
-    const next = { ...data, cstt: { apiKey } };
+    const model = await select("Whisper model", CSTT_MODELS.map((value) => ({ value, label: value })), {
+        default: current.model ?? CSTT_MODEL,
+    });
+    const language = await input("Default language", {
+        default: current.language ?? CSTT_LANGUAGE,
+        validate: (value) => /^[a-z]{2}$/iu.test(value) ? null : "language must be an ISO-639-1 code",
+    });
+    const promptValue = await input("Default prompt (type - to clear)", {
+        default: current.prompt,
+    });
+    const next = {
+        ...data,
+        cstt: {
+            apiKey,
+            model,
+            language: language.toLowerCase(),
+            prompt: promptValue === "-" ? undefined : promptValue || undefined,
+        },
+    };
     await writeProfilesImpl(next);
     console.log(`\ncstt configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
     printStatus(next);
@@ -451,8 +475,9 @@ function printStatus(profiles) {
     const config = resolveCsttConfig(profiles);
     printCsttValue("api:", colorUrl(CSTT_ENDPOINT));
     printCsttValue("key:", config.apiKey ? textGreen("set") : textRed("missing"));
-    printCsttValue("model:", CSTT_MODEL);
-    printCsttValue("language:", CSTT_LANGUAGE);
+    printCsttValue("model:", config.model);
+    printCsttValue("language:", config.language);
+    printCsttValue("prompt:", config.prompt ?? "none");
     printCsttValue("log:", colorPath(formatHomePath(csttRequestsPath())));
     console.log("commands: cstt FILE [-o TEXT_FILE] [-t] | config | version|-v | --help");
 }
@@ -483,7 +508,7 @@ function printHelp() {
     console.log([
         "Usage:",
         "  cstt FILE [-o FILE] [-t] [OPTIONS]         # transcribe an audio file",
-        "  cstt config                               # configure the Groq API key",
+        "  cstt config                               # configure API key and defaults",
         "  cstt version | -v                         # print package version",
         "  cstt help | -h | --help                  # show this help",
         "",
@@ -491,11 +516,12 @@ function printHelp() {
         "  -o, --out FILE   output path (default: sibling .txt or .json file)",
         "  -t, --text       write transcript text to stdout",
         "      --model ID   whisper-large-v3 or whisper-large-v3-turbo",
-        "      --language   ISO-639-1 language code (default: zh)",
+        "      --language   ISO-639-1 language code",
         "      --prompt     spelling or style hint (maximum 224 tokens)",
         "      --temperature NUMBER  value from 0 to 1 (default: 0)",
         "      --response-format FORMAT  json, text, or verbose_json (default: text)",
         "      --timestamp-granularity TYPE  segment or word; repeatable",
+        "  Model, language, and prompt use cstt config defaults unless overridden.",
         "",
         "Audio:",
         "  supported formats: flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav, webm",

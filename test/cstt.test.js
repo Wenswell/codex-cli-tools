@@ -6,13 +6,23 @@ import { join } from "node:path";
 import test from "node:test";
 import { parseCsttArgs, runCstt } from "../dist/commands/cstt.js";
 import { parseProfiles } from "../dist/lib/profiles.js";
-import { captureStdout } from "./helpers/terminal.js";
+import { captureStdout, KEYS, runInteractive } from "./helpers/terminal.js";
 
 const apiKey = "groq-secret";
 const profiles = async () => ({ cstt: { apiKey } });
+const configuredProfiles = async () => ({
+  cstt: {
+    apiKey,
+    model: "whisper-large-v3",
+    language: "en",
+    prompt: "Default spelling hint",
+  },
+});
 
-test("cstt accepts one API key in profiles", () => {
-  assert.equal(parseProfiles(JSON.stringify({ cstt: { apiKey } })).cstt.apiKey, apiKey);
+test("cstt accepts API key and transcription defaults in profiles", () => {
+  assert.deepEqual(parseProfiles(JSON.stringify({
+    cstt: { apiKey, model: "whisper-large-v3", language: "en", prompt: "Use names" },
+  })).cstt, { apiKey, model: "whisper-large-v3", language: "en", prompt: "Use names" });
   assert.throws(() => parseProfiles(JSON.stringify({ cstt: { apiUrl: "https://example.test" } })), /unknown key/);
   assert.throws(() => parseProfiles(JSON.stringify({ cstt: { apiKey: " " } })), /non-empty string/);
 });
@@ -48,7 +58,7 @@ test("cstt -t writes only transcript text to stdout and records the multipart re
   await writeFile(input, Buffer.from("RIFF-audio"));
   try {
     const stdout = await captureStdout(() => runCstt([input, "-t"], {
-      profiles,
+      profiles: configuredProfiles,
       confirm: async (action, stdoutMode) => {
         assert.equal(action, "Transcribe audio?");
         assert.equal(stdoutMode, true);
@@ -63,8 +73,9 @@ test("cstt -t writes only transcript text to stdout and records the multipart re
         assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${apiKey}`);
         assert.equal(new Headers(init.headers).has("content-type"), false);
         assert.ok(init.body instanceof FormData);
-        assert.equal(init.body.get("model"), "whisper-large-v3-turbo");
-        assert.equal(init.body.get("language"), "zh");
+        assert.equal(init.body.get("model"), "whisper-large-v3");
+        assert.equal(init.body.get("language"), "en");
+        assert.equal(init.body.get("prompt"), "Default spelling hint");
         assert.equal(init.body.get("response_format"), "text");
         assert.equal(init.body.get("temperature"), "0");
         const file = init.body.get("file");
@@ -164,7 +175,7 @@ test("cstt retries an HTTP failure once and keeps per-attempt diagnostics", asyn
   }
 });
 
-test("cstt saves verbose JSON with selected model, prompt, and granularities", async () => {
+test("cstt CLI options override saved defaults and save verbose JSON", async () => {
   const directory = await mkdtemp(join(tmpdir(), "cstt-verbose-"));
   const input = join(directory, "words.m4a");
   const output = join(directory, "words.json");
@@ -186,7 +197,9 @@ test("cstt saves verbose JSON with selected model, prompt, and granularities", a
       "--timestamp-granularity", "word",
       "--timestamp-granularity", "segment",
     ], {
-      profiles,
+      profiles: async () => ({
+        cstt: { apiKey, model: "whisper-large-v3-turbo", language: "zh", prompt: "Default hint" },
+      }),
       confirm: async () => true,
       requestId: () => "verbose-request",
       appendEvent: async (event) => { events.push(event); },
@@ -252,4 +265,48 @@ test("cstt json format saves the response object and -t still emits transcript t
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("cstt config saves defaults, keeps them on Enter, and clears the prompt with -", async () => {
+  let saved = await profiles();
+  const dependencies = {
+    profiles: async () => saved,
+    writeProfiles: async (value) => { saved = value; },
+  };
+  const { output } = await runInteractive(
+    () => runCstt(["config"], dependencies),
+    [
+      ["Groq API key", KEYS.enter],
+      ["Whisper model", `${KEYS.up}${KEYS.enter}`],
+      ["Default language", `EN${KEYS.enter}`],
+      ["Default prompt", `Default spelling hint${KEYS.enter}`],
+    ],
+  );
+  assert.deepEqual(saved.cstt, {
+    apiKey,
+    model: "whisper-large-v3",
+    language: "en",
+    prompt: "Default spelling hint",
+  });
+  assert.match(output, /cstt configuration saved/);
+  assert.match(output, /model:\s+whisper-large-v3/);
+  assert.match(output, /language:\s+en/);
+  assert.match(output, /prompt:\s+Default spelling hint/);
+  assert.equal(output.includes(apiKey), false);
+
+  await runInteractive(() => runCstt(["config"], dependencies), [
+    ["Groq API key", KEYS.enter],
+    ["Whisper model", KEYS.enter],
+    ["Default language", KEYS.enter],
+    ["Default prompt", KEYS.enter],
+  ]);
+  assert.deepEqual(saved, await configuredProfiles());
+
+  await runInteractive(() => runCstt(["config"], dependencies), [
+    ["Groq API key", KEYS.enter],
+    ["Whisper model", KEYS.enter],
+    ["Default language", KEYS.enter],
+    ["Default prompt", `-${KEYS.enter}`],
+  ]);
+  assert.equal(saved.cstt.prompt, undefined);
 });

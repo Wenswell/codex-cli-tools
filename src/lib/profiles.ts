@@ -42,6 +42,9 @@ export type CttsConfig = {
 
 export type CsttConfig = {
   apiKey?: string;
+  model?: string;
+  language?: string;
+  prompt?: string;
 };
 
 export type ProfilesFile = {
@@ -248,11 +251,11 @@ function assertCsttConfig(value: unknown): void {
   }
   const config = value as Record<string, unknown>;
   for (const [key, item] of Object.entries(config)) {
-    if (key !== "apiKey") {
+    if (!["apiKey", "model", "language", "prompt"].includes(key)) {
       throw new Error(`invalid profiles.json: cstt has unknown key: ${key}`);
     }
     if (typeof item !== "string" || !item.trim()) {
-      throw new Error("invalid profiles.json: cstt.apiKey must be a non-empty string");
+      throw new Error(`invalid profiles.json: cstt.${key} must be a non-empty string`);
     }
   }
 }
