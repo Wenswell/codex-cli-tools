@@ -7,7 +7,7 @@ import { ensureDir } from "../lib/fs.js";
 import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl, printKeyValue } from "../lib/output.js";
 import { codexToolsCacheDir, formatHomePath, homeDir, profilesPath } from "../lib/paths.js";
-import { assertProfile, currentProfileName, profileFor, profilesOf, readProfiles, writeProfiles, type Profile, type ProfilesFile } from "../lib/profiles.js";
+import { assertProfile, cimgConfig, currentProfileName, profileFor, profilesOf, readProfiles, writeProfiles, type Profile, type ProfilesFile } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { textDim, textGreen, textRed, textYellow } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -72,7 +72,7 @@ export type CimgResolvedDefaults = {
 };
 
 export function resolveCimgDefaults(profiles: ProfilesFile): CimgResolvedDefaults {
-  const config = profiles.cimg ?? {};
+  const config = cimgConfig(profiles);
   const ratio = (config.ratio && isRatio(config.ratio)) ? config.ratio : CIMG_DEFAULT_RATIO;
   const defaultSizeForRatio = CIMG_DEFAULT_SIZES[ratio];
   const size = (config.size && (CIMG_SIZES[ratio] as readonly string[]).includes(config.size))
@@ -709,7 +709,7 @@ function parseResponse(text: string): ImageResponse {
 }
 
 function resolveActiveProfile(profiles: ProfilesFile, explicitName?: string): { name: string; profile: Profile } {
-  const name = explicitName?.trim() || profiles.cimg?.profile?.trim() || currentProfileName(profiles, "codex");
+  const name = explicitName?.trim() || cimgConfig(profiles).profile?.trim() || currentProfileName(profiles, "codex");
   if (!name) {
     throw new Error("profiles.json has no current profile");
   }
@@ -725,18 +725,12 @@ function resolveActiveProfile(profiles: ProfilesFile, explicitName?: string): { 
 
 function printStatus(profiles: ProfilesFile): void {
   const defaults = resolveCimgDefaults(profiles);
-  const active = (() => {
-    try {
-      return resolveActiveProfile(profiles);
-    } catch {
-      return undefined;
-    }
-  })();
-  const name = active?.name ?? currentProfileName(profiles, "codex") ?? "-";
+  const name = defaults.profile ?? currentProfileName(profiles, "codex");
   const candidate = profileFor(profiles, "codex", name);
+  if (name && !candidate) throw new Error(`invalid profiles.json: profiles.codex.${name} was not found`);
   const baseURL = candidate && typeof candidate.baseURL === "string" && candidate.baseURL.trim() ? candidate.baseURL : "-";
   const apiKey = candidate && typeof candidate.apiKey === "string" && candidate.apiKey.trim() ? textGreen("set") : textRed("missing");
-  const profileDisplay = profiles.cimg?.profile ? `${name} (cimg default)` : name;
+  const profileDisplay = defaults.profile ? `${name} (cimg default)` : name ?? "-";
   printCimgValue("profile:", profileDisplay);
   printCimgValue("api:", baseURL === "-" ? textYellow(baseURL) : colorUrl(baseURL));
   printCimgValue("key:", apiKey);
@@ -853,11 +847,11 @@ async function askOptional(
 export async function runCimgConfig(
   profilesData?: ProfilesFile,
   promptImpl: () => Prompt = createPrompt,
-  writeProfilesImpl: (profiles: ProfilesFile) => Promise<void> = writeProfiles,
+  writeProfilesImpl: typeof writeProfiles = writeProfiles,
 ): Promise<void> {
   const data = profilesData ?? await readProfiles();
   const availableProfiles = Object.keys(profilesOf(data, "codex"));
-  const currentConfig = data.cimg ?? {};
+  const currentConfig = cimgConfig(data);
   const effectiveDefaults = resolveCimgDefaults(data);
 
   console.log("Configure cimg default settings (press Enter to keep current value):\n");
@@ -954,7 +948,8 @@ export async function runCimgConfig(
     cimg: Object.keys(updatedCimgConfig).length > 0 ? updatedCimgConfig : undefined,
   };
 
-  await writeProfilesImpl(nextProfilesData);
+  cimgConfig(nextProfilesData);
+  await writeProfilesImpl(nextProfilesData, data);
   console.log(`\ncimg configuration saved: ${textGreen(profilesPath())}`);
   printStatus(nextProfilesData);
 }

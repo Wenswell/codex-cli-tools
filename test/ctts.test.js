@@ -21,6 +21,8 @@ import { captureStdout, KEYS, runInteractive } from "./helpers/terminal.js";
 const id = "8f30a29c6e";
 const audio = Buffer.from("ID3\u0004\u0000\u0000fish-audio");
 const profiles = async () => ({
+  cstt: { model: 1 },
+  profiles: { claude: false },
   ctts: {
     apiUrl: "https://fish.example.test/api",
     apiKey: "fish-secret",
@@ -89,9 +91,9 @@ test("ctts resolves reference names and IDs", () => {
 test("ctts profiles require unique names for reference IDs and a valid default", () => {
   const valid = parseProfiles(JSON.stringify({ ctts: { references: { studio: id }, defaultReference: "studio" } }));
   assert.equal(valid.ctts.references.studio, id);
-  assert.throws(() => parseProfiles(JSON.stringify({ ctts: { references: { one: id, two: id } } })), /must have one name/);
-  assert.throws(() => parseProfiles(JSON.stringify({ ctts: { references: { studio: id }, defaultReference: "other" } })), /must name a configured reference/);
-  assert.throws(() => parseProfiles(JSON.stringify({ ctts: { unknown: "value" } })), /unknown key/);
+  assert.throws(() => resolveCttsConfig(parseProfiles(JSON.stringify({ ctts: { references: { one: id, two: id } } }))), /must have one name/);
+  assert.throws(() => resolveCttsConfig(parseProfiles(JSON.stringify({ ctts: { references: { studio: id }, defaultReference: "other" } }))), /must name a configured reference/);
+  assert.throws(() => resolveCttsConfig(parseProfiles(JSON.stringify({ ctts: { unknown: "value" } }))), /ctts has unknown key/);
 });
 
 test("ctts confirmation decline sends no request and writes no MP3", async () => {

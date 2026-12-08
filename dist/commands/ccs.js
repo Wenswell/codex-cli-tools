@@ -8,7 +8,7 @@ import { ensureDir, readTextIfExists, writeTextFile, writeTextFileAtomic } from 
 import { parseJsonObject, stringifyJson } from "../lib/json.js";
 import { codexAgentsPath, codexConfigPath, codexToolsConfigDir, profilesPath, } from "../lib/paths.js";
 import { colorPlatform, PLATFORM_LABELS, readPlatformConnection, writePlatformConnection } from "../lib/platforms.js";
-import { PLATFORMS, assertProfile, currentProfileName, parseProfiles, profileFor, profilesOf, readProfiles, writeProfiles, } from "../lib/profiles.js";
+import { PLATFORMS, configObject, currentProfileName, parseProfiles, profileFor, profilesOf, readProfiles, validateProfiles, writeProfiles, } from "../lib/profiles.js";
 import { formatAgo, profileLastUsedMs, readProfileUsage, recordProfileUsage } from "../lib/profile-usage.js";
 import { formatShortcut, input, isInteractive, multiSelect, readShortcutKey, select, selectTabs } from "../lib/prompt.js";
 import { parseSyncTarget, readRemoteProfiles, readSyncHosts, recordSyncHost, syncTargetError, writeRemoteProfiles, } from "../lib/remote-sync.js";
@@ -27,7 +27,9 @@ const localProxyUrlPattern = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::
 async function readDefaultProfiles() {
     const path = fileURLToPath(new URL("../../config/ccs-profiles.json", import.meta.url));
     const content = await readFile(path, "utf-8");
-    return parseProfiles(content, "ccs-profiles.json");
+    const profiles = parseProfiles(content, "ccs-profiles.json");
+    validateProfiles(profiles, "ccs-profiles.json");
+    return profiles;
 }
 async function readDefaultCodexConfig() {
     const path = fileURLToPath(new URL("../../config/codex-config.toml", import.meta.url));
@@ -89,7 +91,8 @@ function planProfilesFromTemplate(template, codex) {
     if (!codex || !codex.baseURL || !codex.apiKey || localProxyUrlPattern.test(codex.baseURL)) {
         return { profiles: template, imported: null };
     }
-    const profiles = { ...profilesOf(template, "codex") };
+    const profiles = Object.fromEntries(profileEntries(template)
+        .filter(({ platform }) => platform === "codex").map(({ name, profile }) => [name, profile]));
     const match = Object.entries(profiles).find(([, profile]) => (sameBaseUrl(profile.baseURL, codex.baseURL) && (!profile.apiKey || profile.apiKey === codex.apiKey)));
     let name = match?.[0];
     if (name) {
@@ -101,11 +104,11 @@ function planProfilesFromTemplate(template, codex) {
             name = `imported-${index}`;
         profiles[name] = codex;
     }
-    return { profiles: { ...template, profiles: { ...template.profiles, codex: profiles }, current: { ...template.current, codex: name } }, imported: name };
+    return { profiles: { ...template, profiles: { ...configObject(template.profiles, "profiles"), codex: profiles }, current: { ...configObject(template.current, "current"), codex: name } }, imported: name };
 }
 function profileEntries(file) {
-    return PLATFORMS.flatMap((platform) => Object.entries(profilesOf(file, platform))
-        .map(([name, profile]) => ({ platform, name, profile })));
+    return PLATFORMS.flatMap((platform) => Object.keys(profilesOf(file, platform))
+        .map((name) => ({ platform, name, profile: profileFor(file, platform, name) })));
 }
 function missingTemplateProfiles(existing, template) {
     return profileEntries(template).filter(({ platform, name }) => !profileFor(existing, platform, name));
@@ -186,10 +189,10 @@ function planConfigWrites(selected, files, templates, codex) {
         const added = missingTemplateProfiles(existing, templates.profiles)
             .filter(({ platform, name }) => selected.has(`profile:${platform}:${name}`));
         if (added.length > 0) {
-            const profiles = { ...existing.profiles };
-            const current = { ...existing.current };
+            const profiles = { ...configObject(existing.profiles, "profiles") };
+            const current = { ...configObject(existing.current, "current") };
             for (const { platform, name, profile } of added) {
-                profiles[platform] = { ...profiles[platform], [name]: profile };
+                profiles[platform] = { ...configObject(profiles[platform], `profiles.${platform}`), [name]: profile };
                 current[platform] ||= name;
             }
             writes.push({
@@ -215,6 +218,10 @@ function planConfigWrites(selected, files, templates, codex) {
     }
     if (selected.has("agents")) {
         writes.push({ label: "AGENTS.md", path: codexAgentsPath(), current: files.agents, next: templates.agents });
+    }
+    for (const file of writes) {
+        if (file.path === profilesPath())
+            validateProfiles(parseProfiles(file.next));
     }
     return writes;
 }
@@ -446,6 +453,7 @@ async function runDeviceSync(args) {
     const source = direction === "pull" ? remoteProfiles : localProfiles;
     const targetProfiles = direction === "pull" ? localProfiles : remoteProfiles;
     const next = planSyncedProfiles(source, targetProfiles);
+    validateProfiles(next);
     const nextText = stringifyJson(next);
     const preview = {
         label: "profiles.json",
@@ -646,24 +654,81 @@ function printWarnings(warnings) {
         console.log(`${textYellow("warning:")} ${warning}`);
     }
 }
+function configErrorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+function inspectProfileGroup(profiles, platform) {
+    const group = { platform, entries: [], errors: [] };
+    try {
+        group.current = currentProfileName(profiles, platform);
+    }
+    catch (error) {
+        group.errors.push(configErrorMessage(error));
+    }
+    try {
+        group.entries = Object.keys(profilesOf(profiles, platform)).map((name) => {
+            try {
+                return { name, profile: profileFor(profiles, platform, name) };
+            }
+            catch (error) {
+                const message = configErrorMessage(error);
+                group.errors.push(message);
+                return { name, error: message };
+            }
+        });
+    }
+    catch (error) {
+        group.errors.push(configErrorMessage(error));
+    }
+    return group;
+}
+function reportProfileErrors(groups, fail = true) {
+    const errors = new Set(groups.flatMap((group) => group.errors));
+    for (const error of errors)
+        console.error(`${textRed("ccs:")} ${error}`);
+    if (fail && errors.size > 0)
+        process.exitCode = 1;
+}
 function profilePlatforms(profiles, name) {
-    return PLATFORMS.filter((platform) => profileFor(profiles, platform, name));
+    const matches = [];
+    let failure;
+    for (const platform of PLATFORMS) {
+        try {
+            if (Object.hasOwn(profilesOf(profiles, platform), name))
+                matches.push(platform);
+        }
+        catch (error) {
+            failure ??= error;
+        }
+    }
+    if (matches.length === 0 && failure)
+        throw failure;
+    return matches;
 }
 async function selectProfilePlatform(profiles, name, options = {}) {
     const platforms = profilePlatforms(profiles, name);
     if (platforms.length === 0)
         throw new Error(`profile not found: ${name}`);
-    if (platforms.length === 1)
+    if (platforms.length === 1) {
+        profileFor(profiles, platforms[0], name);
         return platforms[0];
+    }
     if (!isInteractive()) {
         throw new Error(`profile ${name} exists on Codex and Claude; run in an interactive terminal to select its platform`);
     }
-    return select("Profile platform", platforms.map((platform) => ({
-        value: platform,
-        label: colorPlatform(platform),
-        hint: currentProfileName(profiles, platform) === name ? "current" : undefined,
-        disabled: options.switching && !profileFor(profiles, platform, name)?.apiKey ? "missing apiKey" : undefined,
-    })));
+    return select("Profile platform", platforms.map((platform) => {
+        try {
+            const profile = profileFor(profiles, platform, name);
+            return {
+                value: platform,
+                label: colorPlatform(platform),
+                disabled: options.switching && !profile.apiKey ? "missing apiKey" : undefined,
+            };
+        }
+        catch (error) {
+            return { value: platform, label: colorPlatform(platform), disabled: configErrorMessage(error) };
+        }
+    }));
 }
 async function addProfile(data, requestedName) {
     if (requestedName !== undefined && (!requestedName || /\s/.test(requestedName))) {
@@ -706,12 +771,12 @@ async function addProfile(data, requestedName) {
         throw new Error("profiles.json changed after preview; run ccs add again");
     }
     // The first profile of a platform becomes its current profile.
-    const current = currentProfileName(data, platform) ? data.current : { ...data.current, [platform]: name };
+    const current = currentProfileName(data, platform) ? data.current : { ...configObject(data.current, "current"), [platform]: name };
     await writeProfiles({
         ...data,
-        profiles: { ...data.profiles, [platform]: { ...profilesOf(data, platform), [name]: profile } },
+        profiles: { ...configObject(data.profiles, "profiles"), [platform]: { ...profilesOf(data, platform), [name]: profile } },
         current,
-    });
+    }, data);
     if (!existing) {
         await recordProfileUsage(platform, name, "added_at");
     }
@@ -774,30 +839,33 @@ function formatProfileUrl(baseURL, full) {
 }
 async function removeProfile() {
     const data = await readProfiles();
-    if (profileEntries(data).length === 0) {
+    const groups = PLATFORMS.map((platform) => inspectProfileGroup(data, platform));
+    if (groups.every((group) => group.entries.length === 0 && group.errors.length === 0)) {
         console.log(textDim("no profiles to remove."));
         return;
     }
     if (!isInteractive()) {
         throw new Error("ccs remove requires an interactive terminal");
     }
-    const { value: name, tab } = await selectTabs("Remove which profile?", PLATFORMS.map((platform) => ({
-        label: colorPlatform(platform),
-        choices: Object.entries(profilesOf(data, platform)).map(([name, profile]) => ({
+    reportProfileErrors(groups, false);
+    const { value: name, tab } = await selectTabs("Remove which profile?", groups.map((group) => ({
+        label: colorPlatform(group.platform),
+        choices: group.entries.map(({ name, profile, error }) => ({
             value: name,
             label: name,
-            hint: `${colorPlatform(platform)}  ${textDim(`${profile.baseURL}${currentProfileName(data, platform) === name ? "  (current)" : ""}`)}`,
+            hint: profile ? `${colorPlatform(group.platform)}  ${textDim(`${profile.baseURL}${group.current === name ? "  (current)" : ""}`)}` : textRed("invalid"),
+            disabled: error,
         })),
     })));
     if (name === null)
         return;
     const platform = PLATFORMS[tab];
     const profiles = { ...profilesOf(data, platform) };
-    const removed = profiles[name];
+    const removed = profileFor(data, platform, name);
     delete profiles[name];
-    const replacement = Object.keys(profiles)[0];
+    const replacement = groups[tab].entries.find((entry) => entry.name !== name && entry.profile)?.name;
     const isCurrent = currentProfileName(data, platform) === name;
-    const current = { ...data.current };
+    const current = { ...configObject(data.current, "current") };
     if (isCurrent) {
         if (replacement)
             current[platform] = replacement;
@@ -816,7 +884,7 @@ async function removeProfile() {
     if (JSON.stringify(latest) !== JSON.stringify(data)) {
         throw new Error("profiles.json changed after preview; run ccs remove again");
     }
-    await writeProfiles({ ...data, profiles: { ...data.profiles, [platform]: profiles }, current });
+    await writeProfiles({ ...data, profiles: { ...configObject(data.profiles, "profiles"), [platform]: profiles }, current }, data);
     console.log(`profile removed: ${textRed(name)}`);
 }
 async function switchProfile(platform, name, data) {
@@ -827,10 +895,11 @@ async function switchProfile(platform, name, data) {
     if (!profile.apiKey) {
         throw new Error(`profile ${name} is missing apiKey`);
     }
+    const current = configObject(data.current, "current");
     // With proxy mode every platform points at the proxy, which picks the profile per request.
     await writePlatformConnection(platform, { baseURL: await resolveActiveBaseUrl(profile.baseURL), apiKey: profile.apiKey });
-    if (currentProfileName(data, platform) !== name) {
-        await writeProfiles({ ...data, current: { ...data.current, [platform]: name } });
+    if (current[platform] !== name) {
+        await writeProfiles({ ...data, current: { ...current, [platform]: name } }, data);
     }
     printProfileDetails(platform, name, profile);
 }
@@ -842,10 +911,10 @@ async function platformFilesMatch(platform, profile) {
     const proxyBaseUrl = resolveProxySwitchBaseUrl(await readProxyState(proxyOptions().stateRoot));
     return sameBaseUrl(active.baseURL, proxyBaseUrl ?? profile.baseURL);
 }
-function profileUsageHint(profiles, platform, name, entry, nowMs) {
+function profileUsageHint(current, platform, name, entry, nowMs) {
     const used = profileLastUsedMs(entry);
     const parts = [
-        ...(currentProfileName(profiles, platform) === name ? ["current"] : []),
+        ...(current === name ? ["current"] : []),
         used === null ? "never used" : `used ${formatAgo(used, nowMs)}`,
         ...(entry?.switched_at ? [`switched ${formatAgo(Date.parse(entry.switched_at), nowMs)}`] : []),
     ];
@@ -856,33 +925,36 @@ async function useProfile(profiles, requestedName) {
         await applyProfileSelection(await selectProfilePlatform(profiles, requestedName, { switching: true }), requestedName);
         return;
     }
-    if (profileEntries(profiles).length === 0) {
+    const groups = PLATFORMS.map((platform) => inspectProfileGroup(profiles, platform));
+    if (groups.every((group) => group.entries.length === 0 && group.errors.length === 0)) {
         console.log(textDim("no profiles; run ccs add first."));
         return;
     }
     const usage = await readProfileUsage();
     const nowMs = Date.now();
     if (!isInteractive()) {
-        for (const platform of PLATFORMS) {
-            console.log(colorPlatform(platform));
-            for (const name of Object.keys(profilesOf(profiles, platform))) {
-                console.log(`${currentProfileName(profiles, platform) === name ? textGreen("*") : " "} ${colorName(name)}  ${profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs)}`);
+        for (const group of groups) {
+            console.log(colorPlatform(group.platform));
+            for (const { name, error } of group.entries) {
+                console.log(`${group.current === name ? textGreen("*") : " "} ${colorName(name)}  ${error ? textRed("invalid") : profileUsageHint(group.current, group.platform, name, usage[group.platform]?.[name], nowMs)}`);
             }
         }
+        reportProfileErrors(groups);
         console.log(textDim("run in an interactive terminal to switch."));
         return;
     }
     const lastActive = (name) => Math.max(profileLastUsedMs(usage.codex?.[name]) ?? 0, Date.parse(usage.codex?.[name]?.switched_at ?? "") || 0);
-    const previous = Object.entries(profilesOf(profiles, "codex"))
-        .filter(([name, profile]) => profile.apiKey && currentProfileName(profiles, "codex") !== name)
-        .map(([name]) => name).sort((left, right) => lastActive(right) - lastActive(left))[0];
-    const { value: name, tab } = await selectTabs("Switch to which profile?", PLATFORMS.map((platform) => ({
-        label: colorPlatform(platform),
-        choices: Object.entries(profilesOf(profiles, platform)).map(([name, profile]) => ({
+    const previous = groups[0].entries
+        .filter(({ name, profile }) => profile?.apiKey && groups[0].current !== name)
+        .map(({ name }) => name).sort((left, right) => lastActive(right) - lastActive(left))[0];
+    reportProfileErrors(groups, false);
+    const { value: name, tab } = await selectTabs("Switch to which profile?", groups.map((group) => ({
+        label: colorPlatform(group.platform),
+        choices: group.entries.map(({ name, profile, error }) => ({
             value: name,
             label: name,
-            hint: profileUsageHint(profiles, platform, name, usage[platform]?.[name], nowMs),
-            disabled: profile.apiKey ? undefined : "missing apiKey",
+            hint: error ? textRed("invalid") : profileUsageHint(group.current, group.platform, name, usage[group.platform]?.[name], nowMs),
+            disabled: error ?? (profile?.apiKey ? undefined : "missing apiKey"),
         })),
     })), { default: previous });
     if (name !== null)
@@ -890,7 +962,8 @@ async function useProfile(profiles, requestedName) {
 }
 async function applyProfileSelection(platform, name) {
     const profiles = await readProfiles();
-    const previousName = currentProfileName(profiles, platform);
+    const previousValue = configObject(profiles.current, "current")[platform];
+    const previousName = typeof previousValue === "string" ? previousValue : undefined;
     const profile = profileFor(profiles, platform, name);
     if (previousName === name && profile?.apiKey) {
         // Selecting the current profile re-applies it when the client files no longer match it,
@@ -913,23 +986,29 @@ async function printStatus() {
     const profiles = await readProfiles();
     const usage = await readProfileUsage();
     for (const platform of PLATFORMS) {
-        const name = currentProfileName(profiles, platform);
-        if (platform !== "codex" && !name && Object.keys(profilesOf(profiles, platform)).length === 0)
-            continue;
-        const profile = profileFor(profiles, platform, name);
-        if (!name || !profile) {
-            printKeyValue(colorPlatform(platform, ":"), textDim(name ? `${name} (missing)` : "none"), 11);
-            continue;
+        try {
+            const name = currentProfileName(profiles, platform);
+            if (platform !== "codex" && !name && Object.keys(profilesOf(profiles, platform)).length === 0)
+                continue;
+            const profile = profileFor(profiles, platform, name);
+            if (!name || !profile) {
+                printKeyValue(colorPlatform(platform, ":"), textDim(name ? `${name} (missing)` : "none"), 11);
+                continue;
+            }
+            const switchedAt = usage[platform]?.[name]?.switched_at;
+            printKeyValue(colorPlatform(platform, ":"), [
+                colorName(name),
+                colorUrl(profile.baseURL),
+                formatApiKey(profile.apiKey),
+                ...(platform === "codex" && profile.routeConversion?.enabled ? [formatRouteConversion(profile)] : []),
+                ...(switchedAt ? [textDim(`switched ${formatAgo(Date.parse(switchedAt))}`)] : []),
+            ].join("  "), 11);
         }
-        const normalized = assertProfile(profile, name);
-        const switchedAt = usage[platform]?.[name]?.switched_at;
-        printKeyValue(colorPlatform(platform, ":"), [
-            colorName(name),
-            colorUrl(normalized.baseURL),
-            formatApiKey(normalized.apiKey),
-            ...(platform === "codex" && normalized.routeConversion?.enabled ? [formatRouteConversion(normalized)] : []),
-            ...(switchedAt ? [textDim(`switched ${formatAgo(Date.parse(switchedAt))}`)] : []),
-        ].join("  "), 11);
+        catch (error) {
+            printKeyValue(colorPlatform(platform, ":"), textRed("invalid"), 11);
+            console.error(`${textRed("ccs:")} ${configErrorMessage(error)}`);
+            process.exitCode = 1;
+        }
     }
     printKeyValue("host:", colorHost(formatSystemLabel()), 11);
     printKeyValue("files:", colorPath(formatDisplayPath(profilesPath())), 11);
@@ -955,9 +1034,9 @@ function compareProfileListTimes(left, right) {
     return right - left;
 }
 function sortProfileEntries(entries, usage) {
-    return entries.sort(([leftName], [rightName]) => {
-        const left = usage?.[leftName];
-        const right = usage?.[rightName];
+    return entries.sort((leftEntry, rightEntry) => {
+        const left = usage?.[leftEntry.name];
+        const right = usage?.[rightEntry.name];
         return compareProfileListTimes(profileLastUsedMs(left), profileLastUsedMs(right))
             || compareProfileListTimes(left?.switched_at ? Date.parse(left.switched_at) : null, right?.switched_at ? Date.parse(right.switched_at) : null)
             || compareProfileListTimes(left?.added_at ? Date.parse(left.added_at) : null, right?.added_at ? Date.parse(right.added_at) : null);
@@ -966,15 +1045,17 @@ function sortProfileEntries(entries, usage) {
 async function printProfileList(profiles, options) {
     const usage = await readProfileUsage();
     const nowMs = Date.now();
+    const groups = PLATFORMS.map((platform) => inspectProfileGroup(profiles, platform));
+    reportProfileErrors(groups);
     if (isInteractive()) {
-        await selectTabs("Profiles", PLATFORMS.map((platform) => {
-            const entries = sortProfileEntries(Object.entries(profilesOf(profiles, platform)), usage[platform]);
-            const rows = entries.map(([name, profile]) => {
+        await selectTabs("Profiles", groups.map(({ platform, current, entries }) => {
+            const rows = sortProfileEntries(entries, usage[platform]).map(({ name, profile, error }) => {
                 const entry = usage[platform]?.[name];
                 return {
                     name,
-                    current: currentProfileName(profiles, platform) === name,
-                    values: [
+                    current: current === name,
+                    error,
+                    values: profile ? [
                         colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)),
                         profile.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
                         platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
@@ -982,17 +1063,18 @@ async function printProfileList(profiles, options) {
                         textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
                         textDim(formatProfileListAge(profileLastUsedMs(entry), nowMs)),
                         textDim(formatProfileListAge(entry?.switched_at ? Date.parse(entry.switched_at) : null, nowMs)),
-                    ],
+                    ] : [textRed("invalid"), ...Array(6).fill(textDim("-"))],
                 };
             });
             const widths = PROFILE_LIST_HINT_TITLES.map((title, index) => Math.max(visibleLength(title), ...rows.map((row) => visibleLength(row.values[index]))));
             return {
-                label: `${colorPlatform(platform)} · ${colorName(currentProfileName(profiles, platform) ?? "-")}`,
+                label: `${colorPlatform(platform)} · ${colorName(current ?? "-")}`,
                 header: { selectionTitle: "SEL", label: "CUR PROFILE", hint: formatProfileListHint(PROFILE_LIST_HINT_TITLES, widths) },
                 choices: rows.map((row) => ({
                     value: row.name,
                     label: `${row.current ? "*" : " "}   ${row.name}`,
                     hint: formatProfileListHint(row.values, widths),
+                    disabled: row.error,
                 })),
             };
         }), { browse: true });
@@ -1009,17 +1091,17 @@ async function printProfileList(profiles, options) {
         { key: "used", title: "USED", shrinkPriority: 50 },
         { key: "switched", title: "SWITCHED", shrinkPriority: 50 },
     ];
-    for (const platform of PLATFORMS) {
+    for (const { platform, current, entries } of groups) {
         console.log(colorPlatform(platform));
-        printTable(columns, sortProfileEntries(Object.entries(profilesOf(profiles, platform)), usage[platform]).map(([name, profile]) => {
+        printTable(columns, sortProfileEntries(entries, usage[platform]).map(({ name, profile }) => {
             const entry = usage[platform]?.[name];
             const switchedAt = entry?.switched_at;
             return {
-                marker: currentProfileName(profiles, platform) === name ? textGreen("*") : "",
+                marker: current === name ? textGreen("*") : "",
                 name: colorName(name),
-                url: colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)),
-                key: profile.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
-                conversion: platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
+                url: profile ? colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)) : textRed("invalid"),
+                key: profile?.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
+                conversion: profile && platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
                 search: entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
                 added: textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
                 used: textDim(formatProfileListAge(profileLastUsedMs(entry), nowMs)),
@@ -1287,6 +1369,10 @@ export async function runCcs(argv) {
         await runCcsStats(args);
         return;
     }
+    if (command === "proxy") {
+        await runProxyCommand(args, proxyOptions());
+        return;
+    }
     const profiles = await readProfiles();
     if (!command) {
         await printStatus();
@@ -1296,6 +1382,7 @@ export async function runCcs(argv) {
         if (!shortcut)
             return;
         setUsageCommand("ccs", [shortcut.label], "shortcut");
+        process.exitCode = 0;
         await runCcs([shortcut.label]);
         return;
     }
@@ -1305,10 +1392,6 @@ export async function runCcs(argv) {
     }
     if (command === "models") {
         await printModels(profiles, args);
-        return;
-    }
-    if (command === "proxy") {
-        await runProxyCommand(args, proxyOptions());
         return;
     }
     if (command === "add") {

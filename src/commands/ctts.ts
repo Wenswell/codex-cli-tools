@@ -7,7 +7,7 @@ import { formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl, printKeyValue } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath, homeDir } from "../lib/paths.js";
-import { readProfiles, writeProfiles, type CttsConfig, type ProfilesFile } from "../lib/profiles.js";
+import { cttsConfig, readProfiles, writeProfiles, type CttsConfig, type ProfilesFile } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { maskSecret, textDim, textGreen, textRed } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -67,7 +67,7 @@ type CttsDependencies = {
   now: () => Date;
   requestId: () => string;
   profiles: () => Promise<ProfilesFile>;
-  writeProfiles: (profiles: ProfilesFile) => Promise<void>;
+  writeProfiles: typeof writeProfiles;
   appendEvent: (event: CttsRequestEvent) => Promise<void>;
   appendRaw: (requestId: string, name: string, content: string) => Promise<void>;
 };
@@ -183,7 +183,7 @@ export async function runCtts(argv: string[], overrides: Partial<CttsDependencie
 }
 
 export function resolveCttsConfig(profiles: ProfilesFile): CttsResolvedConfig {
-  const config = profiles.ctts ?? {};
+  const config = cttsConfig(profiles);
   const apiUrl = config.apiUrl?.trim() || CTTS_DEFAULT_API_URL;
   return {
     apiUrl,
@@ -357,7 +357,7 @@ function buildBaseEvent(
 
 export async function runCttsConfig(
   profiles?: ProfilesFile,
-  writeProfilesImpl: (value: ProfilesFile) => Promise<void> = writeProfiles,
+  writeProfilesImpl: typeof writeProfiles = writeProfiles,
 ): Promise<void> {
   const data = profiles ?? await readProfiles();
   if (!isInteractive()) {
@@ -365,7 +365,7 @@ export async function runCttsConfig(
     printStatus(data);
     return;
   }
-  const current = data.ctts ?? {};
+  const current = cttsConfig(data);
   const apiUrl = await input("Fish API address", {
     default: current.apiUrl ?? CTTS_DEFAULT_API_URL,
     validate: (value) => {
@@ -403,7 +403,8 @@ export async function runCttsConfig(
     defaultReference: defaultReference || undefined,
   };
   const nextProfiles: ProfilesFile = { ...data, ctts: next };
-  await writeProfilesImpl(nextProfiles);
+  cttsConfig(nextProfiles);
+  await writeProfilesImpl(nextProfiles, data);
   console.log(`\nctts configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
   printStatus(nextProfiles);
 }
@@ -418,7 +419,7 @@ async function runReferenceManager(dependencies: CttsDependencies): Promise<void
 
   while (true) {
     printReferences(profiles);
-    const references = Object.entries(profiles.ctts?.references ?? {});
+    const references = Object.entries(cttsConfig(profiles).references ?? {});
     const choices = [
       { value: "add", label: "add reference" },
       ...(references.length ? [
@@ -442,7 +443,7 @@ async function runReferenceManager(dependencies: CttsDependencies): Promise<void
 }
 
 async function addReference(profiles: ProfilesFile, dependencies: CttsDependencies): Promise<ProfilesFile> {
-  const config = profiles.ctts ?? {};
+  const config = cttsConfig(profiles);
   const references = config.references ?? {};
   const referenceId = await input("Reference ID", {
     validate: (value) => {
@@ -465,7 +466,7 @@ async function addReference(profiles: ProfilesFile, dependencies: CttsDependenci
 }
 
 async function removeReference(profiles: ProfilesFile, dependencies: CttsDependencies): Promise<ProfilesFile> {
-  const config = profiles.ctts ?? {};
+  const config = cttsConfig(profiles);
   const references = config.references ?? {};
   const name = await select("Remove which reference?", Object.entries(references).map(([name, id]) => ({
     value: name,
@@ -488,7 +489,7 @@ async function removeReference(profiles: ProfilesFile, dependencies: CttsDepende
 }
 
 async function setDefaultReference(profiles: ProfilesFile, dependencies: CttsDependencies): Promise<ProfilesFile> {
-  const config = profiles.ctts ?? {};
+  const config = cttsConfig(profiles);
   const references = config.references ?? {};
   const name = await select("Default reference", Object.entries(references).map(([name, id]) => ({
     value: name,
@@ -513,11 +514,12 @@ async function writeReferenceProfiles(
   if (JSON.stringify(latest) !== JSON.stringify(current)) {
     throw new Error("profiles.json changed while the reference manager was open; run ctts reference again");
   }
-  await dependencies.writeProfiles(next);
+  cttsConfig(next);
+  await dependencies.writeProfiles(next, current);
 }
 
 function printReferences(profiles: ProfilesFile): void {
-  const config = profiles.ctts ?? {};
+  const config = cttsConfig(profiles);
   const references = Object.entries(config.references ?? {});
   printKeyValue("default:", config.defaultReference
     ? `${config.defaultReference} (${config.references?.[config.defaultReference]})`

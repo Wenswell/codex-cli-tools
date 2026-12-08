@@ -74,6 +74,21 @@ Graceful shutdown stops accepting new requests, drains active responses, and clo
 
 ## Configuration lifecycle
 
+Each forwarded request and retry validates only its platform, selected profile,
+and the search or compact route it actually uses. An explicit `x-ccs-profile`
+selection bypasses unused route settings. Configuration errors fail the affected
+request through the existing HTTP error handling; the runtime, other active
+requests, metrics, and history continue. The next request reads corrected values
+without requiring a restart.
+
+Status and watch read runtime information independently of `profiles.json`.
+Required configuration errors appear on a separate `config:` line with exit
+status `1`; existing runtime data remains visible. Watch only observes runtime
+state. Normal status starts or replaces a runtime only after configuration
+preflight succeeds. Install, restart, restore, and schema replacement validate
+their target dependencies before changing processes or files. Install and
+restore also recheck profile configuration against the preview before applying.
+
 `ccs proxy install` and `ccs proxy restore` semantically change only one TOML value: `model_providers.<provider>.base_url` in `~/.codex/config.toml`. Install targets `http://127.0.0.1:4610`; restore resolves `profiles.current.codex` and targets that profile's `baseURL`. The operations preserve other TOML fields, profile data, authentication, and unrelated config text.
 
 `proxy.json.status_retry` is the sole proxy policy configuration. It contains `enabled`, `statuses`, `total_window_ms`, `backoff_base_ms`, and `backoff_max_ms`, and defaults to disabled with `statuses: [429, 503, 520]` and timing values `3600000`, `1000`, and `30000`. `ccs proxy config` prints these values, asks for status retry `on` or `off`, and when `on` prompts for the window, base backoff, maximum backoff, and statuses with the current values as defaults. Choosing `off` keeps the stored timing and status values. The result is previewed and requires exact `yes`; apply rechecks that `status_retry` still matches the preview. Values for `statuses` are integer HTTP status codes between 400 and 599 (or keyword `default` to reset to `429,503,520`), sorted and deduplicated. Timing values are positive Node timer-range integers and require `BASE <= MAX <= WINDOW`. Each new request reads the current `status_retry`, so changes apply without a restart.

@@ -47,27 +47,11 @@ export type CsttConfig = {
   prompt?: string;
 };
 
-export type ProfilesFile = {
-  profiles?: Partial<Record<Platform, Record<string, Profile>>>;
-  proxy?: {
-    /** Route Codex alpha search requests to this profile when enabled. */
-    search?: ProxyRouteConfig;
-    /** Route standalone and explicitly marked compaction requests. */
-    compact?: ProxyRouteConfig;
-  };
-  cimg?: CimgConfig;
-  ctts?: CttsConfig;
-  cstt?: CsttConfig;
-  usage?: Record<string, Profile>;
-  /** The active profile of each platform. */
-  current?: Partial<Record<Platform, string>>;
-  top?: {
-    stateUrls?: string[];
-  };
-};
+// A parsed document is not validated configuration. Validate fields at their consumer.
+export type ProfilesFile = Record<string, unknown>;
 
 export function assertProfile(value: unknown, name: string): Profile {
-  if (!value || typeof value !== "object") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`profile ${name} is invalid`);
   }
 
@@ -98,7 +82,7 @@ export function assertProfile(value: unknown, name: string): Profile {
 
 export async function readProfiles(): Promise<ProfilesFile> {
   const text = await readTextIfExists(profilesPath());
-  if (!text) {
+  if (text === null) {
     return {};
   }
   return parseProfiles(text);
@@ -106,63 +90,94 @@ export async function readProfiles(): Promise<ProfilesFile> {
 
 export function parseProfiles(text: string, label = "profiles.json"): ProfilesFile {
   try {
-    const { toggle: _removedToggle, ...profiles } = parseJsonObject(text) as ProfilesFile & { toggle?: unknown };
-    profiles.current = parseCurrent((profiles as { current?: unknown }).current);
-    if (profiles.profiles !== undefined) {
-      if (!profiles.profiles || typeof profiles.profiles !== "object" || Array.isArray(profiles.profiles)) {
-        throw new Error("profiles must be an object of platform names");
-      }
-      for (const [platform, entries] of Object.entries(profiles.profiles)) {
-        if (!PLATFORMS.includes(platform as Platform)) {
-          throw new Error("store profiles under profiles.codex or profiles.claude");
-        }
-        if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
-          throw new Error(`profiles.${platform} must be an object of profile names`);
-        }
-        for (const [name, profile] of Object.entries(entries)) {
-          assertProfile(profile, `${platform}/${name}`);
-        }
-      }
-    }
-    assertProxyRoute(profiles.proxy?.search, "search");
-    assertProxyRoute(profiles.proxy?.compact, "compact");
-    assertCimgConfig(profiles.cimg);
-    assertCttsConfig(profiles.ctts);
-    assertCsttConfig(profiles.cstt);
-    return profiles;
+    return parseJsonObject(text);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`invalid ${label}: ${message.replace(/^invalid profiles\.json: /, "")}`);
+    const message = error instanceof SyntaxError ? "invalid JSON" : error instanceof Error ? error.message : String(error);
+    throw new Error(`invalid ${label}: ${message}`, { cause: error });
   }
 }
 
-function parseCurrent(value: unknown): ProfilesFile["current"] {
-  if (value === undefined) return undefined;
+export function configObject(value: unknown, field: string): Record<string, unknown> {
+  if (value === undefined) return {};
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("current must be an object of platform names");
+    throw new Error(`invalid profiles.json: ${field} must be an object`);
   }
-  for (const [platform, name] of Object.entries(value)) {
-    if (!PLATFORMS.includes(platform as Platform) || typeof name !== "string") {
-      throw new Error(`current.${platform} must be a profile name of a known platform`);
-    }
-  }
-  return value as ProfilesFile["current"];
+  return value as Record<string, unknown>;
 }
 
 export function currentProfileName(profiles: ProfilesFile, platform: Platform): string | undefined {
-  return profiles.current?.[platform] || undefined;
+  const name = configObject(profiles.current, "current")[platform];
+  if (name !== undefined && typeof name !== "string") {
+    throw new Error(`invalid profiles.json: current.${platform} must be a profile name`);
+  }
+  return name || undefined;
 }
 
-export function profilesOf(file: ProfilesFile, platform: Platform): Record<string, Profile> {
-  return file.profiles?.[platform] ?? {};
+export function profilesOf(file: ProfilesFile, platform: Platform): Record<string, unknown> {
+  return configObject(configObject(file.profiles, "profiles")[platform], `profiles.${platform}`);
 }
 
 export function profileFor(file: ProfilesFile, platform: Platform, name: string | undefined): Profile | undefined {
+  if (name === undefined) return undefined;
   const profiles = profilesOf(file, platform);
-  return name !== undefined && Object.hasOwn(profiles, name) ? profiles[name] : undefined;
+  if (!Object.hasOwn(profiles, name)) return undefined;
+  try {
+    return assertProfile(profiles[name], `profiles.${platform}.${name}`);
+  } catch (error) {
+    throw new Error(`invalid profiles.json: ${(error as Error).message}`, { cause: error });
+  }
 }
 
-function assertProxyRoute(value: unknown, route: ProxyRouteName): void {
+export function proxyRouteConfig(file: ProfilesFile, route: ProxyRouteName): ProxyRouteConfig {
+  const value = configObject(file.proxy, "proxy")[route];
+  assertProxyRoute(value, route);
+  return value ?? { enabled: false };
+}
+
+export function cimgConfig(file: ProfilesFile): CimgConfig {
+  assertCimgConfig(file.cimg);
+  return file.cimg ?? {};
+}
+
+export function cttsConfig(file: ProfilesFile): CttsConfig {
+  assertCttsConfig(file.ctts);
+  return file.ctts ?? {};
+}
+
+export function csttConfig(file: ProfilesFile): CsttConfig {
+  assertCsttConfig(file.cstt);
+  return file.cstt ?? {};
+}
+
+// Whole-document operations own every configuration section they import or replace.
+export function validateProfiles(file: ProfilesFile, label = "profiles.json"): void {
+  try {
+    for (const platform of Object.keys(configObject(file.profiles, "profiles"))) {
+      if (!PLATFORMS.includes(platform as Platform)) {
+        throw new Error("store profiles under profiles.codex or profiles.claude");
+      }
+      for (const name of Object.keys(profilesOf(file, platform as Platform))) {
+        profileFor(file, platform as Platform, name);
+      }
+    }
+    for (const platform of Object.keys(configObject(file.current, "current"))) {
+      if (!PLATFORMS.includes(platform as Platform)) {
+        throw new Error(`current.${platform} must be a profile name of a known platform`);
+      }
+      currentProfileName(file, platform as Platform);
+    }
+    proxyRouteConfig(file, "search");
+    proxyRouteConfig(file, "compact");
+    cimgConfig(file);
+    cttsConfig(file);
+    csttConfig(file);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`invalid ${label}: ${message.replace(/^invalid profiles\.json: /, "")}`, { cause: error });
+  }
+}
+
+function assertProxyRoute(value: unknown, route: ProxyRouteName): asserts value is ProxyRouteConfig | undefined {
   if (value === undefined) {
     return;
   }
@@ -181,7 +196,7 @@ function assertProxyRoute(value: unknown, route: ProxyRouteName): void {
   }
 }
 
-function assertCimgConfig(value: unknown): void {
+function assertCimgConfig(value: unknown): asserts value is CimgConfig | undefined {
   if (value === undefined) {
     return;
   }
@@ -200,7 +215,7 @@ function assertCimgConfig(value: unknown): void {
   }
 }
 
-function assertCttsConfig(value: unknown): void {
+function assertCttsConfig(value: unknown): asserts value is CttsConfig | undefined {
   if (value === undefined) {
     return;
   }
@@ -213,7 +228,7 @@ function assertCttsConfig(value: unknown): void {
     if (!allowedKeys.has(key)) {
       throw new Error(`invalid profiles.json: ctts has unknown key: ${key}`);
     }
-    if (["apiUrl", "apiKey", "model", "defaultReference"].includes(key)
+    if (item !== undefined && ["apiUrl", "apiKey", "model", "defaultReference"].includes(key)
       && (typeof item !== "string" || !item.trim())) {
       throw new Error(`invalid profiles.json: ctts.${key} must be a non-empty string`);
     }
@@ -244,7 +259,7 @@ function assertCttsConfig(value: unknown): void {
   }
 }
 
-function assertCsttConfig(value: unknown): void {
+function assertCsttConfig(value: unknown): asserts value is CsttConfig | undefined {
   if (value === undefined) return;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("invalid profiles.json: cstt must be an object");
@@ -254,12 +269,19 @@ function assertCsttConfig(value: unknown): void {
     if (!["apiKey", "model", "language", "prompt"].includes(key)) {
       throw new Error(`invalid profiles.json: cstt has unknown key: ${key}`);
     }
-    if (typeof item !== "string" || !item.trim()) {
+    if (item !== undefined && (typeof item !== "string" || !item.trim())) {
       throw new Error(`invalid profiles.json: cstt.${key} must be a non-empty string`);
     }
   }
 }
 
-export async function writeProfiles(profiles: ProfilesFile): Promise<void> {
-  await writeTextFileAtomic(profilesPath(), stringifyJson(profiles), 0o600);
+export async function writeProfiles(profiles: ProfilesFile, expected: ProfilesFile): Promise<void> {
+  if (JSON.stringify(await readProfiles()) !== JSON.stringify(expected)) {
+    throw new Error("profiles.json changed while editing; run the command again");
+  }
+  const target = stringifyJson(profiles);
+  await writeTextFileAtomic(profilesPath(), target, 0o600);
+  if (await readTextIfExists(profilesPath()) !== target) {
+    throw new Error("profiles.json verification failed after writing");
+  }
 }

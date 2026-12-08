@@ -20,6 +20,138 @@ test("ccs help lists the current proxy command surface", async () => {
   assert.match(output, /ccs models \[PROFILE\] \[--json\]/);
 });
 
+test("ccs isolates invalid profiles and preserves unrelated configuration when switching", async () => {
+  const { server, baseUrl } = await startJsonServer((_request, response) => {
+    response.end(JSON.stringify({ data: [{ id: "local-model" }] }));
+  });
+  const document = {
+    profiles: { codex: { good: { baseURL: baseUrl, apiKey: "good-key" }, broken: { baseURL: 1, apiKey: "private-key" } }, claude: false },
+    current: { codex: 1, claude: "broken" },
+    cstt: { model: 1, unknown: "preserved" },
+    cimg: false,
+    extension: { custom: true },
+  };
+  const home = await writeProfiles(document);
+  const profilesFile = join(home, ".config", "codex-tools", "profiles.json");
+  const env = { XDG_CACHE_HOME: join(home, ".cache") };
+  try {
+    await mkdir(join(home, ".codex"), { recursive: true });
+    await writeFile(join(home, ".codex", "config.toml"), 'model_provider = "codex"\n[model_providers.codex]\nbase_url = "https://old.example.test"\n');
+    const models = await runCcs(["dist/bin/ccs.js", "models", "good", "--json"], home, env);
+    assert.equal(JSON.parse(models).models[0].id, "local-model");
+    await assert.rejects(runCcs(["dist/bin/ccs.js", "list"], home, env), (error) => {
+      assert.equal(error.cause.code, 1);
+      assert.match(error.stdout, /good.*127\.0\.0\.1/);
+      assert.match(error.stdout, /broken\s+invalid/);
+      assert.match(error.stderr, /profiles\.codex\.broken/);
+      assert.equal(error.stderr.includes("private-key"), false);
+      return true;
+    });
+    const switched = await runCcs(["dist/bin/ccs.js", "use", "good"], home, env);
+    assert.match(switched, /current:\s+CODEX good/);
+    assert.deepEqual(JSON.parse(await readFile(profilesFile, "utf8")), { ...document, current: { ...document.current, codex: "good" } });
+    await assert.rejects(runCcs(["dist/bin/ccs.js"], home, env), (error) => {
+      assert.equal(error.cause.code, 1);
+      assert.match(error.stdout, /^CODEX:\s+good/m);
+      assert.match(error.stdout, /^CLAUDE:\s+invalid/m);
+      return true;
+    });
+  } finally {
+    await closeServer(server);
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ccs proxy contains configuration failures to their requests and recovers without restart", async () => {
+  let releasePending;
+  let pendingStarted;
+  const pendingRequest = new Promise((resolve) => { pendingStarted = resolve; });
+  const { server, baseUrl } = await startJsonServer((request, response) => {
+    if (request.url === "/slow") {
+      releasePending = () => response.end(JSON.stringify({ ok: "pending" }));
+      pendingStarted();
+      return;
+    }
+    response.end(JSON.stringify({ ok: true }));
+  });
+  const document = {
+    current: { codex: "good", claude: "broken" },
+    profiles: { codex: { good: { baseURL: baseUrl, apiKey: "proxy-key" }, broken: { apiKey: 1 } }, claude: false },
+    cstt: { model: 1 },
+    cimg: false,
+    proxy: { search: { enabled: "invalid" }, compact: { enabled: true, profile: 1 } },
+  };
+  const home = await writeProfiles(document);
+  const profilesFile = join(home, ".config", "codex-tools", "profiles.json");
+  const stateRoot = join(home, ".cache", "codex-tools", "proxy");
+  const proxyPort = await reservePort();
+  const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+  const options = { codexConfigPath: join(home, ".codex", "config.toml"), listenHost: "127.0.0.1", listenPort: proxyPort, stateRoot };
+  const env = { XDG_CACHE_HOME: join(home, ".cache"), CCS_PROXY_STATE_ROOT: stateRoot, CCS_PROXY_LISTEN_PORT: String(proxyPort) };
+  const health = async () => (await fetch(`${proxyUrl}/__codex_proxy/health`)).json();
+  const request = async (path = "/normal", headers) => {
+    const response = await fetch(`${proxyUrl}${path}`, { headers });
+    return { status: response.status, body: await response.json() };
+  };
+  try {
+    await writeProxyStateForRunTest(home, stateRoot, proxyPort);
+    const status = await runCcs(["dist/bin/ccs.js", "proxy"], home, env);
+    assert.match(status, /ccs proxy/);
+    const initialHealth = await health();
+    assert.ok(initialHealth.pid);
+    await assert.rejects(runCcs(["dist/bin/cstt.js", "unread.wav", "-t"], home, env), /cstt.model must be a non-empty string/);
+    assert.deepEqual(await request(), { status: 200, body: { ok: true } });
+    for (const path of ["/v1/alpha/search", "/v1/responses/compact"]) {
+      const failed = await request(path);
+      assert.equal(failed.status, 500);
+      assert.match(JSON.stringify(failed.body), /proxy\.(search|compact)/);
+      assert.equal((await request()).status, 200);
+      assert.equal((await request(path, { "x-ccs-profile": "good" })).status, 200);
+    }
+
+    const pending = request("/slow");
+    await pendingRequest;
+    const invalid = { ...document, profiles: { ...document.profiles, codex: { ...document.profiles.codex, good: { baseURL: 1, apiKey: "private-key" } } } };
+    const invalidText = JSON.stringify(invalid);
+    await writeFile(profilesFile, invalidText);
+    assert.equal((await request()).status, 500);
+    await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy", "restart"], home, env), /profiles\.codex\.good/);
+    assert.equal((await health()).pid, initialHealth.pid);
+    assert.equal(await readFile(profilesFile, "utf8"), invalidText);
+    releasePending();
+    assert.deepEqual(await pending, { status: 200, body: { ok: "pending" } });
+
+    const malformed = '{"cstt":{"apiKey":"private-key"},';
+    await writeFile(profilesFile, malformed);
+    await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy"], home, env), (error) => {
+      assert.equal(error.cause.code, 1);
+      assert.match(error.stdout, /config: invalid profiles\.json: invalid JSON/);
+      assert.match(error.stdout, /status 200=\d+ 500=\d+/);
+      assert.match(error.stdout, /history \d+/);
+      assert.equal(`${error.stdout}${error.stderr}`.includes("private-key"), false);
+      return true;
+    });
+    assert.match(await runCcs(["dist/bin/ccs.js", "help"], home, env), /Usage:/);
+    assert.match(await runCcs(["dist/bin/ccs.js", "version"], home, env), /^ccs \d/);
+    const watched = await runCcsInteractive(["proxy", "watch"], home, [["q:quit", "q"]], env);
+    assert.match(watched.output, /config: invalid profiles\.json: invalid JSON/);
+    assert.equal((await health()).pid, initialHealth.pid);
+    assert.equal(await readFile(profilesFile, "utf8"), malformed);
+
+    await writeFile(profilesFile, JSON.stringify(document));
+    assert.equal((await request()).status, 200);
+    assert.equal((await health()).pid, initialHealth.pid);
+    const state = JSON.parse(await readFile(join(stateRoot, "proxy.json"), "utf8"));
+    assert.ok(state.metrics.total_requests >= 10);
+    assert.ok(state.metrics.recent_requests.some((entry) => entry.status === 200));
+  } finally {
+    releasePending?.();
+    await shutdownProxyRuntime(options).catch(() => null);
+    await closeServer(server);
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("ccs status keys run one highlighted command and other keys exit", async () => {
   const home = await writeProfiles({
     profiles: { codex: { test001: { baseURL: "https://test001.example.test", apiKey: "test001-key-123456" } } },
@@ -770,6 +902,30 @@ test("ccs sync pushes and pulls profiles.json over ssh and keeps each device's c
   }
 });
 
+test("ccs sync validates the complete incoming document before changing files", async () => {
+  const local = await writeProfiles({ profiles: { codex: { a: { baseURL: "https://a.example.test", apiKey: "a-key" } } }, current: { codex: "a" } });
+  const remote = await writeProfiles({ profiles: { codex: { b: { baseURL: "https://b.example.test", apiKey: "b-key" } } }, current: { codex: "b" }, cstt: { model: 1 } });
+  const { binDir, logPath } = await createFakeSsh();
+  const env = { PATH: `${binDir}:${process.env.PATH}`, FAKE_SSH_HOME: remote, FAKE_SSH_LOG: logPath };
+  const localPath = join(local, ".config", "codex-tools", "profiles.json");
+  const remotePath = join(remote, ".config", "codex-tools", "profiles.json");
+  try {
+    const source = await readFile(remotePath, "utf8");
+    const original = await readFile(localPath, "utf8");
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    await utimes(localPath, hourAgo, hourAgo);
+    await assert.rejects(() => runCcsInteractive(["sync", "box"], local, [["Direction", KEYS.enter]], env), /cstt.model must be a non-empty string/);
+    assert.equal(await readFile(localPath, "utf8"), original);
+    assert.equal(await readFile(remotePath, "utf8"), source);
+    await assert.rejects(access(join(local, ".config", "codex-tools", "backups")));
+    await assert.rejects(access(join(local, ".codex", "config.toml")));
+  } finally {
+    await rm(binDir, { recursive: true, force: true });
+    await rm(remote, { recursive: true, force: true });
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
 test("ccs sync refuses to push over a remote file that changed after the preview", async () => {
   const local = await writeProfiles({ profiles: { codex: { a: { baseURL: "https://a.example.test", apiKey: "a-key" } } }, current: { codex: "a" } });
   const remote = await mkdtemp(join(tmpdir(), "ccs-sync-remote-"));
@@ -1117,12 +1273,14 @@ async function runCcsDirect(args, home, env = {}, isTTY = false) {
 }
 
 async function runCcsInteractive(args, home, steps, env = {}) {
+  const previousExitCode = process.exitCode;
   const values = { HOME: home, NO_COLOR: "1", XDG_CACHE_HOME: join(home, ".cache"), ...env };
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
   Object.assign(process.env, values);
   try {
     return await runInteractive(() => runCcsCommand(args), steps);
   } finally {
+    process.exitCode = previousExitCode;
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

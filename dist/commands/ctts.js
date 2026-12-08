@@ -7,7 +7,7 @@ import { formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl, printKeyValue } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath, homeDir } from "../lib/paths.js";
-import { readProfiles, writeProfiles } from "../lib/profiles.js";
+import { cttsConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { maskSecret, textDim, textGreen, textRed } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -120,7 +120,7 @@ export async function runCtts(argv, overrides = {}) {
     printKeyValue("raw:", colorPath(formatHomePath(cttsRawDir(requestId))));
 }
 export function resolveCttsConfig(profiles) {
-    const config = profiles.ctts ?? {};
+    const config = cttsConfig(profiles);
     const apiUrl = config.apiUrl?.trim() || CTTS_DEFAULT_API_URL;
     return {
         apiUrl,
@@ -285,7 +285,7 @@ export async function runCttsConfig(profiles, writeProfilesImpl = writeProfiles)
         printStatus(data);
         return;
     }
-    const current = data.ctts ?? {};
+    const current = cttsConfig(data);
     const apiUrl = await input("Fish API address", {
         default: current.apiUrl ?? CTTS_DEFAULT_API_URL,
         validate: (value) => {
@@ -324,7 +324,8 @@ export async function runCttsConfig(profiles, writeProfilesImpl = writeProfiles)
         defaultReference: defaultReference || undefined,
     };
     const nextProfiles = { ...data, ctts: next };
-    await writeProfilesImpl(nextProfiles);
+    cttsConfig(nextProfiles);
+    await writeProfilesImpl(nextProfiles, data);
     console.log(`\nctts configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
     printStatus(nextProfiles);
 }
@@ -337,7 +338,7 @@ async function runReferenceManager(dependencies) {
     }
     while (true) {
         printReferences(profiles);
-        const references = Object.entries(profiles.ctts?.references ?? {});
+        const references = Object.entries(cttsConfig(profiles).references ?? {});
         const choices = [
             { value: "add", label: "add reference" },
             ...(references.length ? [
@@ -361,7 +362,7 @@ async function runReferenceManager(dependencies) {
     }
 }
 async function addReference(profiles, dependencies) {
-    const config = profiles.ctts ?? {};
+    const config = cttsConfig(profiles);
     const references = config.references ?? {};
     const referenceId = await input("Reference ID", {
         validate: (value) => {
@@ -384,7 +385,7 @@ async function addReference(profiles, dependencies) {
     return nextProfiles;
 }
 async function removeReference(profiles, dependencies) {
-    const config = profiles.ctts ?? {};
+    const config = cttsConfig(profiles);
     const references = config.references ?? {};
     const name = await select("Remove which reference?", Object.entries(references).map(([name, id]) => ({
         value: name,
@@ -406,7 +407,7 @@ async function removeReference(profiles, dependencies) {
     return nextProfiles;
 }
 async function setDefaultReference(profiles, dependencies) {
-    const config = profiles.ctts ?? {};
+    const config = cttsConfig(profiles);
     const references = config.references ?? {};
     const name = await select("Default reference", Object.entries(references).map(([name, id]) => ({
         value: name,
@@ -426,10 +427,11 @@ async function writeReferenceProfiles(current, next, dependencies) {
     if (JSON.stringify(latest) !== JSON.stringify(current)) {
         throw new Error("profiles.json changed while the reference manager was open; run ctts reference again");
     }
-    await dependencies.writeProfiles(next);
+    cttsConfig(next);
+    await dependencies.writeProfiles(next, current);
 }
 function printReferences(profiles) {
-    const config = profiles.ctts ?? {};
+    const config = cttsConfig(profiles);
     const references = Object.entries(config.references ?? {});
     printKeyValue("default:", config.defaultReference
         ? `${config.defaultReference} (${config.references?.[config.defaultReference]})`

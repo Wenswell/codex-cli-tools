@@ -17,7 +17,7 @@ import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
 import { colorCount, colorName, colorPath, colorUrl, printKeyValue } from "../lib/output.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { createLiveViewController, runLiveView } from "../lib/live-view.js";
-import { assertProfile, currentProfileName, profileFor, profilesOf, readProfiles, writeProfiles } from "../lib/profiles.js";
+import { assertProfile, configObject, currentProfileName, profileFor, profilesOf, proxyRouteConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
 import { recordProfileUsage } from "../lib/profile-usage.js";
 import { formatShortcut, input, isInteractive, multiSelect, readShortcutKey, select } from "../lib/prompt.js";
 import { setUsageCommand } from "../lib/usage.js";
@@ -167,7 +167,7 @@ async function resetIncompatibleProxyState(options) {
     if (routedBaseUrl !== storedProxyBaseUrl) {
         throw new Error(`proxy state upgrade requires [model_providers.${providerName}].base_url=${storedProxyBaseUrl}`);
     }
-    const profiles = await readProfiles();
+    const profiles = await readProxyStartupProfiles();
     // Status retry is the only setting that keeps its meaning across schema versions.
     let statusRetry;
     try {
@@ -614,6 +614,7 @@ export async function ensureProxyRunning(options) {
                 protocol: health.protocol,
             };
         }
+        await readProxyStartupProfiles();
         if (health.healthy) {
             await appendProxyJsonLine(proxyLogPath(options.stateRoot), {
                 event: "ccs_proxy_runtime_restart",
@@ -677,12 +678,19 @@ function buildProfileOrder(profiles) {
     const current = currentProfileName(profiles, "codex");
     return current ? [current] : [];
 }
+async function readProxyStartupProfiles() {
+    const profiles = await readProfiles();
+    if (currentProfileName(profiles, "codex"))
+        resolveProxyUpstream(profiles);
+    return profiles;
+}
 function resolveProxyUpstream(profiles, requestedProfile, requestPath, requestKind) {
     const platform = proxyRequestPlatform(requestPath);
     const route = platform !== "codex" ? undefined
         : requestKind === REQUEST_KIND_CONTEXT_COMPACTION ? "compact"
             : requestPath && isProxySearchPath(requestPath) ? "search" : undefined;
-    const routeProfile = route && profiles.proxy?.[route]?.enabled ? profiles.proxy[route].profile : undefined;
+    const routeConfig = !requestedProfile && route ? proxyRouteConfig(profiles, route) : undefined;
+    const routeProfile = routeConfig?.enabled ? routeConfig.profile : undefined;
     const name = requestedProfile || routeProfile || currentProfileName(profiles, platform);
     if (!name) {
         throw new Error(`profiles.current.${platform} was not found`);
@@ -2167,6 +2175,7 @@ async function buildProxyInstallPlan(options) {
     if (!profileFor(profiles, "codex", codexCurrent)) {
         throw new Error(`profiles.current.codex ${codexCurrent} was not found in profiles`);
     }
+    resolveProxyUpstream(profiles);
     const backupPath = path.join(options.stateRoot, "backups", `config-${Date.now()}.toml`);
     const state = {
         ...buildProxyStateFromProfiles(profiles, codexConfigText, options.codexConfigPath, options.listenHost, options.listenPort),
@@ -2175,6 +2184,7 @@ async function buildProxyInstallPlan(options) {
     const targetConfig = updateTomlProviderBaseUrl(codexConfigText, state.provider_name, state.proxy_base_url);
     assertProxyInstallTarget(targetConfig, state.provider_name, state.proxy_base_url);
     return {
+        sourceProfiles: profiles,
         claude: buildProxyClaudePlan(profiles, options, state.proxy_base_url, "install"),
         backupPath,
         statePath: statePath(options.stateRoot),
@@ -2191,6 +2201,9 @@ async function applyProxyInstallPlan(options, plan) {
     }
     if (await readFile(options.codexConfigPath, "utf8") !== plan.sourceConfig) {
         throw new Error(`Codex config changed after preview: ${options.codexConfigPath}`);
+    }
+    if (JSON.stringify(await readProfiles()) !== JSON.stringify(plan.sourceProfiles)) {
+        throw new Error("profiles.json changed after preview; run ccs proxy install again");
     }
     await mkdir(path.dirname(plan.backupPath), { recursive: true });
     await copyFile(options.codexConfigPath, plan.backupPath);
@@ -2273,6 +2286,7 @@ async function buildProxyRestorePlan(options) {
     }
     const targetConfig = updateTomlProviderBaseUrl(sourceConfig, state.provider_name, targetBaseUrl);
     return {
+        sourceProfiles: profiles,
         claude: buildProxyClaudePlan(profiles, options, null, "restore"),
         backupPath: path.join(options.stateRoot, "backups", `config-restore-${Date.now()}.toml`),
         state,
@@ -2284,6 +2298,9 @@ async function buildProxyRestorePlan(options) {
     };
 }
 async function applyProxyRestorePlan(options, plan) {
+    if (JSON.stringify(await readProfiles()) !== JSON.stringify(plan.sourceProfiles)) {
+        throw new Error("profiles.json changed after preview; run ccs proxy restore again");
+    }
     const currentState = await readProxyState(options.stateRoot);
     if (!currentState
         || currentState.installed_at !== plan.state.installed_at
@@ -2579,19 +2596,29 @@ async function resolveProxyHistoryRecords(stateRoot, metrics, count, explicitHis
     return metrics.recent_requests.slice(0, count);
 }
 async function renderProxyStatusLines(options) {
-    const runtime = options.watch
+    let currentProfileOrder = [];
+    let configError;
+    try {
+        currentProfileOrder = buildProfileOrder(await readProxyStartupProfiles());
+    }
+    catch (error) {
+        configError = error instanceof Error ? error.message : String(error);
+    }
+    process.exitCode = configError ? 1 : 0;
+    const runtime = options.watch || configError
         ? await readProxyRuntime(options)
         : await ensureProxyRunning(options);
     const state = runtime?.state ?? await readProxyState(options.stateRoot);
-    const profiles = await readProfiles();
-    const currentProfileOrder = buildProfileOrder(profiles);
     const profileOrder = currentProfileOrder.length ? currentProfileOrder : state?.profile_order ?? [];
     const metrics = state?.metrics ?? createProxyMetrics();
     const historyCount = resolveProxyHistoryRenderCount(metrics, options, state);
     const historyRecords = options.historyVisible === false
         ? []
         : await resolveProxyHistoryRecords(options.stateRoot, metrics, historyCount, options.historyCount !== undefined);
-    return buildProxyStatusLines(new Date(), state, profileOrder, runtime, options, historyRecords);
+    const lines = buildProxyStatusLines(new Date(), state, profileOrder, runtime, options, historyRecords);
+    if (configError)
+        lines.splice(1, 0, `config: ${textRed(configError)}`);
+    return lines;
 }
 export function buildProxyStatusLines(now, state, profileOrder, runtime, options, historyRecords) {
     const metrics = state?.metrics
@@ -2715,6 +2742,7 @@ async function buildProxyRestartPlan(options, force = false) {
     if (!force && state.metrics.active_requests.length > 0) {
         throw new Error(`proxy restart requires no active requests; active=${state.metrics.active_requests.length}`);
     }
+    await readProxyStartupProfiles();
     return {
         installedAt: state.installed_at,
         providerName: state.provider_name,
@@ -2744,6 +2772,7 @@ async function restartProxyRuntime(options, plan) {
         || current.protocol !== plan.current.protocol) {
         throw new Error("proxy runtime changed after preview; run ccs proxy restart again");
     }
+    await readProxyStartupProfiles();
     if (current.healthy) {
         await appendProxyJsonLine(proxyLogPath(options.stateRoot), {
             event: "ccs_proxy_runtime_restart",
@@ -3476,9 +3505,6 @@ function printProxyStatusRetry(value) {
     printKeyValue("backoff_base:", `${value.backoff_base_ms}ms`, 15);
     printKeyValue("backoff_max:", `${value.backoff_max_ms}ms`, 15);
 }
-function proxyRouteConfig(profiles, route) {
-    return profiles.proxy?.[route] ?? { enabled: false };
-}
 function printProxyRouteStatus(profiles, route) {
     const config = proxyRouteConfig(profiles, route);
     printKeyValue(`${route}:`, config.enabled ? textGreen("up") : textDim("down"), 8);
@@ -3501,8 +3527,8 @@ async function applyProxyRouteConfig(expectedProfiles, nextConfig, route) {
     }
     await writeProfiles({
         ...currentProfiles,
-        proxy: { ...currentProfiles.proxy, [route]: nextConfig },
-    });
+        proxy: { ...configObject(currentProfiles.proxy, "proxy"), [route]: nextConfig },
+    }, expectedProfiles);
 }
 function printProxyChange(label, before, after, width) {
     printKeyValue(label, before === after ? after : `${textYellow(before)} -> ${textGreen(after)}`, width);
@@ -3528,10 +3554,10 @@ async function runProxyRouteCommand(route) {
         : "compaction requests";
     const choice = await select(`Route ${purpose} to`, [
         { value: null, label: "off", hint: `use the current profile for ${purpose}` },
-        ...Object.entries(profilesOf(profiles, "codex")).map(([name, profile]) => ({
+        ...Object.keys(profilesOf(profiles, "codex")).map((name) => ({
             value: name,
             label: name,
-            hint: profile.baseURL,
+            hint: proxyRouteProfileIssue(profiles, name, route) ? "invalid" : profileFor(profiles, "codex", name).baseURL,
             disabled: proxyRouteProfileIssue(profiles, name, route),
         })),
     ], { default: current.enabled ? current.profile ?? null : null });

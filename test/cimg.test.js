@@ -22,10 +22,13 @@ import { captureStdout } from "./helpers/terminal.js";
 
 const pngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl9sAAAAASUVORK5CYII=", "base64");
 const profiles = async () => ({
+  cstt: { model: 1 },
   current: { codex: "test" },
   profiles: {
+    claude: false,
     codex: {
       test: { baseURL: "https://images.example.test", apiKey: "secret-key" },
+      invalid: { baseURL: 1 },
     },
   },
 });
@@ -456,6 +459,8 @@ test("cimg respects configured defaults from profiles.json", () => {
 test("cimg config interactive setup updates cimg defaults in profiles.json", async () => {
   let savedProfiles;
   const initialProfiles = {
+    cstt: { model: 1, unknown: "preserved" },
+    ctts: false,
     current: { codex: "test001" },
     profiles: {
       codex: {
@@ -485,6 +490,9 @@ test("cimg config interactive setup updates cimg defaults in profiles.json", asy
   ));
 
   assert.match(output, /cimg configuration saved/);
+  assert.deepEqual(savedProfiles.cstt, initialProfiles.cstt);
+  assert.deepEqual(savedProfiles.ctts, initialProfiles.ctts);
+  assert.deepEqual(savedProfiles.profiles, initialProfiles.profiles);
   assert.deepEqual(savedProfiles.cimg, {
     profile: "fal",
     model: "fal-ai/gpt-image-2",

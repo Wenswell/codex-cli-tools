@@ -4,6 +4,10 @@
 
 Defaults for profile, model, ratio, size, quality, and output directory can be configured interactively using `cimg config`, which stores configuration under the `cimg` section of `~/.config/codex-tools/profiles.json`. Profile names, including those passed with `--profile`, resolve in `profiles.codex`.
 
+`cimg` validates its own section and selected Codex profile. Configuration edits
+preserve unrelated sections. See [configuration errors](./CCS.md#configuration-errors)
+for shared file behavior.
+
 ```bash
 cimg
 cimg config

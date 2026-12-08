@@ -6,7 +6,7 @@ import { formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath } from "../lib/paths.js";
-import { readProfiles, writeProfiles } from "../lib/profiles.js";
+import { csttConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { maskSecret, padVisibleRight, textDim, textGreen, textRed } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -277,7 +277,7 @@ export function parseCsttArgs(argv, defaults = {}) {
     };
 }
 export function resolveCsttConfig(profiles) {
-    const config = profiles.cstt ?? {};
+    const config = csttConfig(profiles);
     return {
         apiKey: config.apiKey?.trim() || undefined,
         model: config.model ?? CSTT_MODEL,
@@ -292,7 +292,7 @@ export async function runCsttConfig(profiles, writeProfilesImpl = writeProfiles)
         printStatus(data);
         return;
     }
-    const current = data.cstt ?? {};
+    const current = csttConfig(data);
     const apiKey = await input("Groq API key", {
         default: current.apiKey,
         defaultLabel: current.apiKey ? maskSecret(current.apiKey) : undefined,
@@ -318,7 +318,8 @@ export async function runCsttConfig(profiles, writeProfilesImpl = writeProfiles)
             prompt: promptValue === "-" ? undefined : promptValue || undefined,
         },
     };
-    await writeProfilesImpl(next);
+    csttConfig(next);
+    await writeProfilesImpl(next, data);
     console.log(`\ncstt configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
     printStatus(next);
 }

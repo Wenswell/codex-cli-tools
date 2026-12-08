@@ -6,7 +6,7 @@ import { formatDurationMs } from "../lib/format.js";
 import { colorPath, colorUrl } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath } from "../lib/paths.js";
-import { readProfiles, writeProfiles, type CsttConfig, type ProfilesFile } from "../lib/profiles.js";
+import { csttConfig, readProfiles, writeProfiles, type CsttConfig, type ProfilesFile } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { maskSecret, padVisibleRight, textDim, textGreen, textRed } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -101,7 +101,7 @@ type CsttDependencies = {
   requestId: () => string;
   delay: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   profiles: () => Promise<ProfilesFile>;
-  writeProfiles: (profiles: ProfilesFile) => Promise<void>;
+  writeProfiles: typeof writeProfiles;
   appendEvent: (event: CsttRequestEvent) => Promise<void>;
   appendRaw: (requestId: string, name: string, content: string) => Promise<void>;
 };
@@ -353,7 +353,7 @@ export function parseCsttArgs(
 }
 
 export function resolveCsttConfig(profiles: ProfilesFile) {
-  const config = profiles.cstt ?? {};
+  const config = csttConfig(profiles);
   return {
     apiKey: config.apiKey?.trim() || undefined,
     model: config.model ?? CSTT_MODEL,
@@ -364,7 +364,7 @@ export function resolveCsttConfig(profiles: ProfilesFile) {
 
 export async function runCsttConfig(
   profiles?: ProfilesFile,
-  writeProfilesImpl: (value: ProfilesFile) => Promise<void> = writeProfiles,
+  writeProfilesImpl: typeof writeProfiles = writeProfiles,
 ): Promise<void> {
   const data = profiles ?? await readProfiles();
   if (!isInteractive()) {
@@ -372,7 +372,7 @@ export async function runCsttConfig(
     printStatus(data);
     return;
   }
-  const current = data.cstt ?? {};
+  const current = csttConfig(data);
   const apiKey = await input("Groq API key", {
     default: current.apiKey,
     defaultLabel: current.apiKey ? maskSecret(current.apiKey) : undefined,
@@ -398,7 +398,8 @@ export async function runCsttConfig(
       prompt: promptValue === "-" ? undefined : promptValue || undefined,
     },
   };
-  await writeProfilesImpl(next);
+  csttConfig(next);
+  await writeProfilesImpl(next, data);
   console.log(`\ncstt configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
   printStatus(next);
 }
