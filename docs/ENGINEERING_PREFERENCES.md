@@ -51,6 +51,9 @@ in the command-specific specifications.
 - Module edits preserve unrelated configuration fields and values. Validate the
   intended target before applying changes; whole-file imports validate the whole
   target. Malformed required data remains an explicit error for its consumers.
+- Async service callbacks own terminal rejection handling. Complete responses
+  and request accounting before error-event logging; report logging failures
+  through the runtime's stderr. One-shot failures return a non-zero exit code.
 
 ## Runtime Logging
 

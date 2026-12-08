@@ -319,6 +319,9 @@ test("records clvm status state and history", async () => {
     assert.equal(history[0].result, undefined);
     assert.equal(history[0].raw, undefined);
     assert.equal(history[0].raw_ref, null);
+
+    const json = JSON.parse(await runClvmCommand(home, ["--json"]));
+    assert.equal(json.totalConnections, 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(home, { recursive: true, force: true });
@@ -426,7 +429,7 @@ test("records unavailable status when connections payload is invalid", async () 
       }, null, 2)}\n`,
     );
 
-    const stdout = await runClvmCommand(home);
+    const stdout = await runClvmFailure(home);
 
     assert.match(stdout, /status:\s+unavailable invalid_connections_payload/);
     assert.match(stdout, /\/connections response must contain a connections array/);
@@ -479,7 +482,7 @@ test("omits clvm http error response body by default", async () => {
       }, null, 2)}\n`,
     );
 
-    const stdout = await runClvmCommand(home);
+    const stdout = await runClvmFailure(home);
 
     assert.match(stdout, /status:\s+unavailable http_error/);
     assert.doesNotMatch(stdout, /secret controller detail/);
@@ -492,6 +495,10 @@ test("omits clvm http error response body by default", async () => {
     const history = (await readFile(join(home, ".cache", "codex-tools", "clvm-history.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(history[0].error.body, undefined);
     assert.equal(history[0].raw_ref, null);
+
+    const json = JSON.parse(await runClvmFailure(home, ["--json"]));
+    assert.equal(json.ok, false);
+    assert.equal(json.error.code, "http_error");
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(home, { recursive: true, force: true });
@@ -530,7 +537,7 @@ test("keeps clvm http error body only in raw archive when enabled", async () => 
       }, null, 2)}\n`,
     );
 
-    const stdout = await runClvmCommand(home);
+    const stdout = await runClvmFailure(home);
 
     assert.match(stdout, /status:\s+unavailable http_error/);
     assert.doesNotMatch(stdout, /secret controller detail|response-secret/);
@@ -1334,4 +1341,14 @@ function runClvmCommand(home, args = ["--no-color"]) {
     env: { ...process.env, HOME: home },
     encoding: "utf8",
   });
+}
+
+async function runClvmFailure(home, args) {
+  let stdout;
+  await assert.rejects(runClvmCommand(home, args), (error) => {
+    assert.equal(error.cause.code, 1);
+    stdout = error.stdout;
+    return true;
+  });
+  return stdout;
 }

@@ -433,6 +433,7 @@ async function runStatus(config) {
             printMonitorResult(await sampleOnce(config), config);
         }
         catch (error) {
+            process.exitCode = 1;
             const failure = buildMonitorFailure(error, undefined, config.rawArchive);
             await recordClvmFailure("status", config, failure);
             printMonitorFailure(failure, config);
@@ -452,6 +453,7 @@ async function runStatus(config) {
         printMonitorResult(result, config);
     }
     catch (error) {
+        process.exitCode = 1;
         const failure = buildMonitorFailure(error, undefined, config.rawArchive);
         await recordClvmFailure("status", config, failure);
         printKeyValue("status:", formatUnavailableStatus(failure, style), 12);

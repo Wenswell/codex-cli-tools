@@ -45,12 +45,18 @@ export const CIMG_DEFAULT_SIZES = {
 };
 export function resolveCimgDefaults(profiles) {
     const config = cimgConfig(profiles);
-    const ratio = (config.ratio && isRatio(config.ratio)) ? config.ratio : CIMG_DEFAULT_RATIO;
-    const defaultSizeForRatio = CIMG_DEFAULT_SIZES[ratio];
-    const size = (config.size && CIMG_SIZES[ratio].includes(config.size))
-        ? config.size
-        : defaultSizeForRatio;
-    const quality = (config.quality && isQuality(config.quality)) ? config.quality : CIMG_DEFAULT_QUALITY;
+    const ratio = config.ratio ?? CIMG_DEFAULT_RATIO;
+    if (!isRatio(ratio)) {
+        throw new Error(`invalid profiles.json: cimg.ratio must be one of ${Object.keys(CIMG_SIZES).join(" | ")}`);
+    }
+    const size = config.size ?? CIMG_DEFAULT_SIZES[ratio];
+    if (!CIMG_SIZES[ratio].includes(size)) {
+        throw new Error(`invalid profiles.json: cimg.size for ${ratio} must be one of ${CIMG_SIZES[ratio].join(" | ")}`);
+    }
+    const quality = config.quality ?? CIMG_DEFAULT_QUALITY;
+    if (!isQuality(quality)) {
+        throw new Error("invalid profiles.json: cimg.quality must be one of auto | low | medium | high");
+    }
     const model = config.model?.trim() || CIMG_MODEL;
     const outputDir = config.outputDir?.trim() ? resolve(config.outputDir.trim()) : cimgDefaultOutputDir();
     const profile = config.profile?.trim() || undefined;

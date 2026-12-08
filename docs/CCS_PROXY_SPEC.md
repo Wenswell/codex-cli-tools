@@ -81,13 +81,19 @@ request through the existing HTTP error handling; the runtime, other active
 requests, metrics, and history continue. The next request reads corrected values
 without requiring a restart.
 
+The HTTP request boundary handles every async rejection and completes an error
+response before writing error events. Request metrics finish before error-event
+logging. If event logging fails, the handler reports the failure through stderr
+in `proxy-runtime.log`; the process keeps serving other requests.
+
 Status and watch read runtime information independently of `profiles.json`.
 Required configuration errors appear on a separate `config:` line with exit
 status `1`; existing runtime data remains visible. Watch only observes runtime
-state. Normal status starts or replaces a runtime only after configuration
-preflight succeeds. Install, restart, restore, and schema replacement validate
-their target dependencies before changing processes or files. Install and
-restore also recheck profile configuration against the preview before applying.
+state. Starting, restarting, and replacing a runtime validate the shared file's
+JSON syntax and root shape before changing processes. Profile fields are checked
+by the requests that use them, so an invalid default profile still permits an
+explicit valid selection. Install and restore validate their target profiles
+and recheck profile configuration against the preview before applying.
 
 `ccs proxy install` and `ccs proxy restore` semantically change only one TOML value: `model_providers.<provider>.base_url` in `~/.codex/config.toml`. Install targets `http://127.0.0.1:4610`; restore resolves `profiles.current.codex` and targets that profile's `baseURL`. The operations preserve other TOML fields, profile data, authentication, and unrelated config text.
 

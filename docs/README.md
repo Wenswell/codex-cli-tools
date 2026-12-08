@@ -28,10 +28,6 @@ This directory owns detailed operation guides and implementation contracts.
 | [cimg specification](./CIMG_SPEC.md) | Image generation, editing inputs, requests, outputs, and lifecycle records |
 | [CCS proxy specification](./CCS_PROXY_SPEC.md) | Proxy lifecycle, routing, policies, request records, and status views |
 
-## Active plans
-
-- [明显错误边界修复](./plans/ERROR_BOUNDARIES.md)：代理请求边界、目标依赖与失败退出码。
-
 ## Ownership
 
 - Keep the root README focused on introduction, quick start, and documentation links.

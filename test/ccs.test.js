@@ -115,7 +115,6 @@ test("ccs proxy contains configuration failures to their requests and recovers w
     const invalidText = JSON.stringify(invalid);
     await writeFile(profilesFile, invalidText);
     assert.equal((await request()).status, 500);
-    await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy", "restart"], home, env), /profiles\.codex\.good/);
     assert.equal((await health()).pid, initialHealth.pid);
     assert.equal(await readFile(profilesFile, "utf8"), invalidText);
     releasePending();
@@ -123,6 +122,7 @@ test("ccs proxy contains configuration failures to their requests and recovers w
 
     const malformed = '{"cstt":{"apiKey":"private-key"},';
     await writeFile(profilesFile, malformed);
+    await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy", "restart"], home, env), /invalid profiles\.json: invalid JSON/);
     await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy"], home, env), (error) => {
       assert.equal(error.cause.code, 1);
       assert.match(error.stdout, /config: invalid profiles\.json: invalid JSON/);
@@ -146,6 +146,58 @@ test("ccs proxy contains configuration failures to their requests and recovers w
     assert.ok(state.metrics.recent_requests.some((entry) => entry.status === 200));
   } finally {
     releasePending?.();
+    await shutdownProxyRuntime(options).catch(() => null);
+    await closeServer(server);
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ccs proxy keeps serving when request error logging fails", async () => {
+  const { server, baseUrl } = await startJsonServer((_request, response) => {
+    response.end(JSON.stringify({ ok: true }));
+  });
+  const home = await writeProfiles({
+    current: { codex: "good" },
+    profiles: { codex: { good: { baseURL: baseUrl, apiKey: "proxy-key" } } },
+  });
+  const stateRoot = join(home, ".cache", "codex-tools", "proxy");
+  const proxyPort = await reservePort();
+  const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+  const options = { codexConfigPath: join(home, ".codex", "config.toml"), listenHost: "127.0.0.1", listenPort: proxyPort, stateRoot };
+  const env = { XDG_CACHE_HOME: join(home, ".cache"), CCS_PROXY_STATE_ROOT: stateRoot, CCS_PROXY_LISTEN_PORT: String(proxyPort) };
+  const health = async () => (await fetch(`${proxyUrl}/__codex_proxy/health`)).json();
+  try {
+    await writeProxyStateForRunTest(home, stateRoot, proxyPort);
+    await runCcs(["dist/bin/ccs.js", "proxy"], home, env);
+    const initialHealth = await health();
+    const logPath = join(stateRoot, "proxy.log");
+    await rm(logPath, { force: true });
+    await mkdir(logPath);
+
+    const failed = await fetch(`${proxyUrl}/normal`, { headers: { "x-ccs-profile": "missing" } });
+    assert.equal(failed.status, 400);
+    assert.match(await failed.text(), /missing/);
+    const control = await fetch(`${proxyUrl}/__codex_proxy/unknown`);
+    assert.equal(control.status, 500);
+    await control.text();
+
+    const healthy = await fetch(`${proxyUrl}/normal`);
+    assert.equal(healthy.status, 200);
+    assert.deepEqual(await healthy.json(), { ok: true });
+    let runtimeLog = "";
+    let state;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      runtimeLog = await readFile(join(stateRoot, "proxy-runtime.log"), "utf8");
+      state = JSON.parse(await readFile(join(stateRoot, "proxy.json"), "utf8"));
+      if (runtimeLog.includes("ccs proxy: request handler failed:") && state.metrics.active_requests.length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.match(runtimeLog, /ccs proxy: request handler failed:.*EISDIR/);
+    assert.equal((await health()).pid, initialHealth.pid);
+    assert.equal(state.metrics.active_requests.length, 0);
+    assert.ok(state.metrics.recent_requests.some((entry) => entry.status === 400));
+    assert.ok(state.metrics.recent_requests.some((entry) => entry.status === 200));
+  } finally {
     await shutdownProxyRuntime(options).catch(() => null);
     await closeServer(server);
     await rm(home, { recursive: true, force: true });
@@ -498,12 +550,16 @@ test("Codex wrapper help documents profile launches", async () => {
   }
 });
 
-test("Codex wrappers launch with a selected profile through an installed proxy", async () => {
+test("Codex wrappers use a selected profile through the proxy when the default profile is invalid", async () => {
+  const { server, baseUrl } = await startJsonServer((request, response) => {
+    assert.equal(request.headers.authorization, "Bearer test001-key");
+    response.end(JSON.stringify({ ok: true }));
+  });
   const home = await writeProfiles({
     profiles: {
       codex: {
-        test001: { baseURL: "https://test001.example.com", apiKey: "test001-key" },
-        test002: { baseURL: "https://test002.example.com", apiKey: "test002-key" },
+        test001: { baseURL: baseUrl, apiKey: "test001-key" },
+        test002: { baseURL: 1, apiKey: "test002-key" },
       },
     },
     current: { codex: "test002" },
@@ -555,8 +611,15 @@ test("Codex wrappers launch with a selected profile through an installed proxy",
       ]);
       assert.equal(captured.args.includes("--remote"), false);
     }
+    const selected = await fetch(`http://127.0.0.1:${proxyPort}/normal`, { headers: { "x-ccs-profile": "test001" } });
+    assert.equal(selected.status, 200);
+    assert.deepEqual(await selected.json(), { ok: true });
+    const defaultRequest = await fetch(`http://127.0.0.1:${proxyPort}/normal`);
+    assert.equal(defaultRequest.status, 500);
+    assert.match(await defaultRequest.text(), /profiles\.codex\.test002/);
   } finally {
     await shutdownProxyRuntime(options).catch(() => null);
+    await closeServer(server);
     await rm(binDir, { recursive: true, force: true });
     await rm(home, { recursive: true, force: true });
   }

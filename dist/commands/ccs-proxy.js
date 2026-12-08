@@ -167,7 +167,7 @@ async function resetIncompatibleProxyState(options) {
     if (routedBaseUrl !== storedProxyBaseUrl) {
         throw new Error(`proxy state upgrade requires [model_providers.${providerName}].base_url=${storedProxyBaseUrl}`);
     }
-    const profiles = await readProxyStartupProfiles();
+    const profiles = await readProfiles();
     // Status retry is the only setting that keeps its meaning across schema versions.
     let statusRetry;
     try {
@@ -614,7 +614,7 @@ export async function ensureProxyRunning(options) {
                 protocol: health.protocol,
             };
         }
-        await readProxyStartupProfiles();
+        await readProfiles();
         if (health.healthy) {
             await appendProxyJsonLine(proxyLogPath(options.stateRoot), {
                 event: "ccs_proxy_runtime_restart",
@@ -677,12 +677,6 @@ function currentProviderBaseUrl(content) {
 function buildProfileOrder(profiles) {
     const current = currentProfileName(profiles, "codex");
     return current ? [current] : [];
-}
-async function readProxyStartupProfiles() {
-    const profiles = await readProfiles();
-    if (currentProfileName(profiles, "codex"))
-        resolveProxyUpstream(profiles);
-    return profiles;
 }
 function resolveProxyUpstream(profiles, requestedProfile, requestPath, requestKind) {
     const platform = proxyRequestPlatform(requestPath);
@@ -2599,7 +2593,7 @@ async function renderProxyStatusLines(options) {
     let currentProfileOrder = [];
     let configError;
     try {
-        currentProfileOrder = buildProfileOrder(await readProxyStartupProfiles());
+        currentProfileOrder = buildProfileOrder(await readProfiles());
     }
     catch (error) {
         configError = error instanceof Error ? error.message : String(error);
@@ -2742,7 +2736,7 @@ async function buildProxyRestartPlan(options, force = false) {
     if (!force && state.metrics.active_requests.length > 0) {
         throw new Error(`proxy restart requires no active requests; active=${state.metrics.active_requests.length}`);
     }
-    await readProxyStartupProfiles();
+    await readProfiles();
     return {
         installedAt: state.installed_at,
         providerName: state.provider_name,
@@ -2772,7 +2766,7 @@ async function restartProxyRuntime(options, plan) {
         || current.protocol !== plan.current.protocol) {
         throw new Error("proxy runtime changed after preview; run ccs proxy restart again");
     }
-    await readProxyStartupProfiles();
+    await readProfiles();
     if (current.healthy) {
         await appendProxyJsonLine(proxyLogPath(options.stateRoot), {
             event: "ccs_proxy_runtime_restart",
@@ -3168,6 +3162,7 @@ async function serveProxy(options) {
                 let responseBytes = 0;
                 let failureSummary = null;
                 let errorText = null;
+                let logRequestError = false;
                 let captureOwner = null;
                 let captureRequest = null;
                 const captureResponseObserver = {
@@ -3286,7 +3281,7 @@ async function serveProxy(options) {
                     activeRecord.protocol_conversion = lastProxyAttemptRecord(attemptRecords)?.protocol_conversion ?? activeRecord.protocol_conversion;
                     activeRecord.conversion_failure_stage = lastProxyAttemptRecord(attemptRecords)?.conversion_failure_stage ?? null;
                     if (activeRecord.conversion_failure_stage === "request" && errorText) {
-                        await logProxyRequestError(options.stateRoot, activeRecord, status, errorText);
+                        logRequestError = true;
                     }
                     await updateProxyActiveRequestMetric(state, options.stateRoot, activeRecord);
                     responseBytes = await writeResponse(res, outcome.response, recordClientTtfb, upstreamConversion, captureResponseObserver);
@@ -3351,7 +3346,7 @@ async function serveProxy(options) {
                     activeRecord.response_bytes = responseBytes;
                     activeRecord.failure_summary = failureSummary;
                     activeRecord.error = errorText;
-                    await logProxyRequestError(options.stateRoot, activeRecord, status, errorText);
+                    logRequestError = true;
                     await updateProxyActiveRequestMetric(state, options.stateRoot, activeRecord);
                 }
                 const latencyMs = Math.max(0, performance.now() - requestStartedAtMs);
@@ -3383,6 +3378,9 @@ async function serveProxy(options) {
                     request_headers: requestHeaders,
                     attempt_records: attemptRecords,
                 });
+                if (logRequestError && errorText) {
+                    await logProxyRequestError(options.stateRoot, activeRecord, status, errorText);
+                }
                 if (isProxySearchPath(requestPath) && status !== null && status >= 200 && status < 300 && finalAction === "passed" && upstream) {
                     noteSuccessfulSearch(upstream);
                 }
@@ -3416,6 +3414,7 @@ async function serveProxy(options) {
             }
             catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
+                writeProxyJsonErrorResponse(res, 500, message);
                 await appendProxyJsonLine(proxyLogPath(options.stateRoot), {
                     event: "ccs_proxy_request_error",
                     method,
@@ -3423,9 +3422,10 @@ async function serveProxy(options) {
                     status: 500,
                     error: message,
                 });
-                writeProxyJsonErrorResponse(res, 500, message);
             }
-        })();
+        })().catch((error) => {
+            console.error(`ccs proxy: request handler failed: ${error instanceof Error ? error.message : String(error)}`);
+        });
     });
     await new Promise((resolve, reject) => {
         server.once("error", reject);

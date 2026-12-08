@@ -456,6 +456,20 @@ test("cimg respects configured defaults from profiles.json", () => {
   assert.equal(overridden.quality, "low");
 });
 
+test("cimg rejects invalid configured ratio, size, and quality before confirmation or requests", async () => {
+  for (const [config, field] of [
+    [{ ratio: "wide" }, "ratio"],
+    [{ ratio: "16:9", size: "1024x1024" }, "size"],
+    [{ quality: "ultra" }, "quality"],
+  ]) {
+    await assert.rejects(runCimg(["-p", "scene"], {
+      profiles: async () => ({ ...await profiles(), cimg: config }),
+      confirm: async () => assert.fail("invalid configuration must fail before confirmation"),
+      fetch: async () => assert.fail("invalid configuration must fail before requests"),
+    }), new RegExp(`invalid profiles\\.json: cimg\\.${field}`));
+  }
+});
+
 test("cimg config interactive setup updates cimg defaults in profiles.json", async () => {
   let savedProfiles;
   const initialProfiles = {
