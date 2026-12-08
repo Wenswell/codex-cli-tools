@@ -69,7 +69,7 @@ export function usageLogPath(): string {
 }
 
 function flagNames(args: string[]): string[] {
-  return [...new Set(args.filter((arg) => /^-/.test(arg) && arg !== "-" && arg !== "--").map((arg) => arg.split("=")[0]))].sort();
+  return [...new Set(args.filter((arg) => /^--?[a-z]/i.test(arg)).map((arg) => arg.split("=")[0]))].sort();
 }
 
 // Returns null for invocations that are not recorded, such as the background proxy process.

@@ -30,6 +30,7 @@ test("usage commands keep known subcommands and flag names only", () => {
     ["ccs", ["proxy", "--history", "3"], "ccs proxy", ["--history"]],
     ["ccs", ["proxy", "watch", "--view=cost"], "ccs proxy watch", ["--view"]],
     ["ccs", ["proxy", "secret"], "ccs proxy <arg>", []],
+    ["ctts", ["-t", "hello", "--volume", "-3"], "ctts", ["--volume", "-t"]],
     ["cimg", ["-p", "secret prompt", "-i", "/home/me/secret.png", "--ratio", "16:9"], "cimg", ["--ratio", "-i", "-p"]],
     ["cx", ["run", "secret-profile", "--model", "gpt", "do the secret thing"], "cx run", []],
     ["ccx", ["--resume", "secret"], "ccx", []],

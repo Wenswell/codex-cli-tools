@@ -21,7 +21,7 @@ ctts
 ctts reference
 ctts config
 ctts -t "Hello there"
-ctts -t "Hello there" -r studio
+ctts -t "Hello there" -r studio --speed 1.25 --volume -3
 ctts -t "Hello there" -r 8f30a29c6e -o greeting.mp3
 ctts version
 ctts --help
@@ -30,13 +30,16 @@ ctts --help
 Without `-r`, the configured default reference is used. `-r` accepts a
 configured name or its complete ID. The default output is
 `~/Music/ctts/speech-<timestamp>.mp3`; `-o` selects another `.mp3` path.
-Generation previews the API, model, reference, text, and output path, then
+Generation previews the API, model, reference, speed, volume, text, and output path, then
 requires exact `yes`. Existing files are preserved. Without a terminal, the
 command prints the preview and writes nothing.
 
 Requests send the model in the `model` header and include `text`,
 `reference_id`, MP3 format at 128 kbps, normalization, normal latency, and
-prosody with speed `1`, volume `0`, and loudness normalization enabled. The
+loudness normalization. Use `--speed` to set the speaking rate (0.5–2 times
+normal, default 1) and `--volume` to adjust the volume in decibels (default 0).
+Positive dB values increase volume and negative values reduce it. Both flags
+apply to the current request. The
 request timeout is 120 seconds. The command saves Fish's binary audio response
 directly; it does not run the douyin-content post-processing pipeline.
 

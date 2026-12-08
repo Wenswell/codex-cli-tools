@@ -55,6 +55,8 @@ export type CttsResolvedConfig = {
 
 export type CttsArgs = {
   text: string;
+  speed: number;
+  volume: number;
   reference?: string;
   outputPath: string;
 };
@@ -130,7 +132,7 @@ export async function runCtts(argv: string[], overrides: Partial<CttsDependencie
     response = await requestAudio(
       dependencies.fetch,
       config,
-      args.text,
+      args,
       selected.id,
       requestId,
       dependencies.appendRaw,
@@ -202,6 +204,8 @@ export function parseArgs(
   let text: string | undefined;
   let reference: string | undefined;
   let outputPath: string | undefined;
+  let speed = 1;
+  let volume = 0;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -221,6 +225,18 @@ export function parseArgs(
       index += 1;
       continue;
     }
+    if (arg === "--speed" || arg === "--volume") {
+      const raw = argv[++index]?.trim();
+      const value = Number(raw);
+      if (!raw || !Number.isFinite(value)) throw new Error(`${arg} requires a finite number`);
+      if (arg === "--speed") {
+        if (value < 0.5 || value > 2) throw new Error("--speed must be between 0.5 and 2");
+        speed = value;
+      } else {
+        volume = value;
+      }
+      continue;
+    }
     if (isHelp(arg)) throw new Error("help must be used without synthesis arguments");
     throw new Error(`unknown argument: ${arg}`);
   }
@@ -233,7 +249,7 @@ export function parseArgs(
   if (extname(resolvedOutput).toLowerCase() !== ".mp3") {
     throw new Error("output path must end with .mp3");
   }
-  return { text: normalizedText, reference, outputPath: resolvedOutput };
+  return { text: normalizedText, speed, volume, reference, outputPath: resolvedOutput };
 }
 
 export function buildTtsEndpoint(apiUrl: string): string {
@@ -260,7 +276,7 @@ export function buildTtsEndpoint(apiUrl: string): string {
   return url.toString();
 }
 
-export function buildRequestBody(text: string, referenceId: string): Record<string, unknown> {
+function buildRequestBody({ text, speed, volume }: CttsArgs, referenceId: string): Record<string, unknown> {
   return {
     text,
     reference_id: referenceId,
@@ -269,8 +285,8 @@ export function buildRequestBody(text: string, referenceId: string): Record<stri
     normalize: true,
     latency: "normal",
     prosody: {
-      speed: 1,
-      volume: 0,
+      speed,
+      volume,
       normalize_loudness: true,
     },
   };
@@ -516,13 +532,13 @@ function printReferences(profiles: ProfilesFile): void {
 async function requestAudio(
   fetchImpl: typeof fetch,
   config: CttsResolvedConfig,
-  text: string,
+  args: CttsArgs,
   referenceId: string,
   requestId: string,
   appendRaw: CttsDependencies["appendRaw"],
   cancelSignal: AbortSignal,
 ): Promise<CttsResponse> {
-  const requestBody = buildRequestBody(text, referenceId);
+  const requestBody = buildRequestBody(args, referenceId);
   await appendRaw(requestId, "request.json", JSON.stringify({
     version: 1,
     recorded_at: new Date().toISOString(),
@@ -616,13 +632,15 @@ function printStatus(profiles: ProfilesFile): void {
   const refs = Object.entries(config.references);
   printKeyValue("references:", refs.length ? refs.map(([name, id]) => `${name}=${id}`).join(", ") : "none");
   printKeyValue("log:", colorPath(formatHomePath(cttsRequestsPath())));
-  console.log("commands: ctts -t TEXT [-r NAME|ID] [-o FILE] | config | reference | version|-v | --help");
+  console.log("commands: ctts -t TEXT [-r NAME|ID] [-o FILE] [--speed RATE] [--volume DB] | config | reference | version|-v | --help");
 }
 
 function printPreview(config: CttsResolvedConfig, args: CttsArgs, reference: { name: string; id: string }): void {
   printKeyValue("endpoint:", colorUrl(config.endpoint));
   printKeyValue("model:", config.model);
   printKeyValue("reference:", `${reference.name} (${reference.id})`);
+  printKeyValue("speed:", `${args.speed}x`);
+  printKeyValue("volume:", `${args.volume} dB`);
   printKeyValue("text:", args.text);
   printKeyValue("output:", colorPath(formatHomePath(args.outputPath)));
   printKeyValue("log:", colorPath(formatHomePath(cttsRequestsPath())));
@@ -633,7 +651,7 @@ function printHelp(): void {
   console.log([
     "Usage:",
     "  ctts                                                        # show Fish TTS configuration",
-    "  ctts -t TEXT [-r NAME|ID] [-o FILE]                         # preview and generate one MP3",
+    "  ctts -t TEXT [-r NAME|ID] [-o FILE] [--speed RATE] [--volume DB] # preview and generate one MP3",
     "  ctts config                                                 # configure API, key, model, and default reference",
     "  ctts reference                                             # interactively manage named references",
     "  ctts version | -v                                           # print package version",
@@ -642,6 +660,8 @@ function printHelp(): void {
     "Options:",
     "  -t, --text TEXT       text to synthesize",
     "  -r, --reference VALUE configured reference name or full ID (default: ctts config)",
+    "  --speed RATE          speaking rate multiplier (0.5–2, default: 1)",
+    "  --volume DB           volume adjustment in decibels (default: 0)",
     "  -o, --out FILE        output MP3 (default: ~/Music/ctts/speech-<timestamp>.mp3)",
     "",
     "Requests:",

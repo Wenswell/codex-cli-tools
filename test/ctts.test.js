@@ -7,7 +7,6 @@ import test from "node:test";
 import {
   CTTS_DEFAULT_API_URL,
   CTTS_DEFAULT_MODEL,
-  buildRequestBody,
   buildTtsEndpoint,
   cttsDefaultOutputDir,
   parseArgs,
@@ -55,6 +54,8 @@ test("ctts parses text, default references, explicit IDs, and MP3 paths", () => 
   const now = new Date("2026-08-19T09:00:00.000Z");
   assert.deepEqual(parseArgs(["-t", "hello"], now, { defaultReference: "studio" }), {
     text: "hello",
+    speed: 1,
+    volume: 0,
     reference: "studio",
     outputPath: join(cttsDefaultOutputDir(), "speech-20260819-090000-000.mp3"),
   });
@@ -65,16 +66,20 @@ test("ctts parses text, default references, explicit IDs, and MP3 paths", () => 
   assert.throws(() => parseArgs(["-t", "hello", "--yes"], now), /no longer accepts/);
 });
 
-test("ctts Fish payload and reference-name rules are stable", () => {
-  assert.deepEqual(buildRequestBody("hello", id), {
-    text: "hello",
-    reference_id: id,
-    format: "mp3",
-    mp3_bitrate: 128,
-    normalize: true,
-    latency: "normal",
-    prosody: { speed: 1, volume: 0, normalize_loudness: true },
-  });
+test("ctts validates prosody arguments", () => {
+  const args = ["-t", "hello", "-r", id];
+  for (const rate of ["0.5", "2"]) {
+    assert.equal(parseArgs([...args, "--speed", rate]).speed, Number(rate));
+  }
+  for (const rate of ["0.49", "2.01"]) {
+    assert.throws(() => parseArgs([...args, "--speed", rate]), /--speed must be between/);
+  }
+  for (const value of [[], ["invalid"], ["Infinity"], ["   "]]) {
+    assert.throws(() => parseArgs([...args, "--volume", ...value]), /--volume requires a finite number/);
+  }
+});
+
+test("ctts resolves reference names and IDs", () => {
   assert.equal(referenceNameFromId(id), "8f306e");
   assert.deepEqual(resolveReference({ references: { studio: id } }, "studio"), { name: "studio", id });
   assert.deepEqual(resolveReference({ references: { studio: id } }, id), { name: "studio", id });
@@ -128,7 +133,15 @@ test("ctts saves request diagnostics and successful lifecycle records", async ()
       appendRaw: async (requestId, name, content) => { raw.set(`${requestId}/${name}`, content); },
       fetch: async (url, init) => {
         assert.equal(url, "https://fish.example.test/api/v1/tts");
-        assert.deepEqual(JSON.parse(init.body), buildRequestBody("private text", id));
+        assert.deepEqual(JSON.parse(init.body), {
+          text: "private text",
+          reference_id: id,
+          format: "mp3",
+          mp3_bitrate: 128,
+          normalize: true,
+          latency: "normal",
+          prosody: { speed: 1, volume: 0, normalize_loudness: true },
+        });
         return new Response(audio, { status: 200, headers: { "content-type": "audio/mpeg" } });
       },
     }));
@@ -169,7 +182,7 @@ test("ctts sends Fish headers and JSON then saves returned MP3 bytes", async () 
   const output = join(directory, "generated.mp3");
   const times = [new Date("2026-08-19T09:00:00.000Z"), new Date("2026-08-19T09:00:02.000Z")];
   try {
-    const outputText = await captureStdout(() => runCtts(["-t", "hello there", "-o", output], {
+    const outputText = await captureStdout(() => runCtts(["-t", "hello there", "--speed", "1.25", "--volume", "-3", "-o", output], {
       profiles,
       confirm: async () => true,
       now: () => times.shift() ?? new Date("2026-08-19T09:00:02.000Z"),
@@ -179,10 +192,12 @@ test("ctts sends Fish headers and JSON then saves returned MP3 bytes", async () 
         assert.equal(headers.get("authorization"), "Bearer fish-secret");
         assert.equal(headers.get("model"), "s2.1-pro");
         assert.equal(headers.get("content-type"), "application/json");
-        assert.deepEqual(JSON.parse(init.body), buildRequestBody("hello there", id));
+        assert.deepEqual(JSON.parse(init.body).prosody, { speed: 1.25, volume: -3, normalize_loudness: true });
         return new Response(audio, { status: 200, headers: { "content-type": "audio/mpeg" } });
       },
     }));
+    assert.match(outputText, /^speed:\s+1\.25x$/m);
+    assert.match(outputText, /^volume:\s+-3 dB$/m);
     assert.match(outputText, /^result:\s+generated$/m);
     assert.deepEqual(await readFile(output), audio);
   } finally {
