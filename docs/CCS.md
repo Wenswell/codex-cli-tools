@@ -183,6 +183,8 @@ When `profiles.json` is created and `~/.codex/config.toml` plus `~/.codex/auth.j
 
 ### Sync profiles between devices
 
+The [sync redesign plan](./plans/CCS_SYNC.md) specifies the proposed field selection and preview workflow.
+
 ```bash
 ccs sync
 ccs sync user@host
