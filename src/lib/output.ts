@@ -1,4 +1,5 @@
 import { inspect } from "node:util";
+import type { ConfigIssue } from "./profiles.js";
 import {
   textBlue,
   textCyan,
@@ -19,6 +20,16 @@ export function formatError(error: unknown): string {
 
 export function printError(tool: string, error: unknown): void {
   console.error(`${textRed(`${tool}:`)} ${formatError(error)}`);
+}
+
+export function printConfigWarnings(issues: ConfigIssue[], command: string): void {
+  for (const message of new Set(issues.map((issue) => issue.message))) {
+    console.error(`${textYellow("warning:")} ${message.replace(/^invalid profiles\.json: /, "profiles.json: ")}; run ${command}`);
+  }
+}
+
+export function configStatusValue(issues: ConfigIssue[], field: string, value: string): string {
+  return issues.some((issue) => issue.field === field) ? textYellow("invalid") : value;
 }
 
 export function printKeyValue(label: string, value: string, width = 8): void {

@@ -15,8 +15,8 @@ import {
   resolveReference,
   runCtts,
 } from "../dist/commands/ctts.js";
-import { parseProfiles } from "../dist/lib/profiles.js";
-import { captureStdout, KEYS, runInteractive } from "./helpers/terminal.js";
+import { cttsConfig, parseProfiles, validateProfiles } from "../dist/lib/profiles.js";
+import { captureStderr, captureStdout, KEYS, runInteractive } from "./helpers/terminal.js";
 
 const id = "8f30a29c6e";
 const audio = Buffer.from("ID3\u0004\u0000\u0000fish-audio");
@@ -40,6 +40,37 @@ test("ctts status prints API settings and named references without exposing the 
   assert.match(output, new RegExp(`^default:\\s+studio \\(${id}\\)$`, "m"));
   assert.match(output, new RegExp(`^references:\\s+studio=${id}$`, "m"));
   assert.equal(output.includes("fish-secret"), false);
+});
+
+test("ctts stale defaults leave status, reference management, and explicit references available", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ctts-stale-default-"));
+  const invalid = await profiles();
+  invalid.ctts.defaultReference = "removed";
+  assert.equal(resolveCttsConfig(invalid).defaultReference, undefined);
+  let status;
+  let references;
+  let synthesis;
+  try {
+    const warnings = await captureStderr(async () => {
+      status = await captureStdout(() => runCtts([], { profiles: async () => invalid }));
+      references = await captureStdout(() => runCtts(["reference"], { profiles: async () => invalid }));
+      let confirmed = false;
+      synthesis = await captureStdout(() => runCtts(["-t", "hello", "-r", "studio", "-o", join(directory, "preview.mp3")], {
+        profiles: async () => invalid,
+        confirm: async () => { confirmed = true; return false; },
+        fetch: async () => assert.fail("declined synthesis must not send a request"),
+      }));
+      assert.equal(confirmed, true);
+      await assert.rejects(() => runCtts(["-t", "hello"], { profiles: async () => invalid }), /reference is required/);
+    });
+    assert.match(status, /^default:\s+invalid$/m);
+    assert.match(references, /^default:\s+removed \(invalid\)$/m);
+    assert.match(references, new RegExp(`studio:\\s+${id}`));
+    assert.match(synthesis, new RegExp(`reference:\\s+studio \\(${id}\\)`));
+    assert.match(warnings, /ctts\.defaultReference must name a configured reference/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("ctts resolves built-in defaults and composes the Fish endpoint", () => {
@@ -91,9 +122,15 @@ test("ctts resolves reference names and IDs", () => {
 test("ctts profiles require unique names for reference IDs and a valid default", () => {
   const valid = parseProfiles(JSON.stringify({ ctts: { references: { studio: id }, defaultReference: "studio" } }));
   assert.equal(valid.ctts.references.studio, id);
-  assert.throws(() => resolveCttsConfig(parseProfiles(JSON.stringify({ ctts: { references: { one: id, two: id } } }))), /must have one name/);
-  assert.throws(() => resolveCttsConfig(parseProfiles(JSON.stringify({ ctts: { references: { studio: id }, defaultReference: "other" } }))), /must name a configured reference/);
-  assert.throws(() => resolveCttsConfig(parseProfiles(JSON.stringify({ ctts: { unknown: "value" } }))), /ctts has unknown key/);
+  const duplicate = parseProfiles(JSON.stringify({ ctts: { references: { one: id, two: id } } }));
+  assert.deepEqual(resolveCttsConfig(duplicate).references, { one: id });
+  assert.throws(() => cttsConfig(duplicate), /must have one name/);
+  const stale = parseProfiles(JSON.stringify({ ctts: { references: { studio: id }, defaultReference: "other" } }));
+  assert.equal(resolveCttsConfig(stale).defaultReference, undefined);
+  assert.throws(() => validateProfiles(stale), /must name a configured reference/);
+  const unknown = parseProfiles(JSON.stringify({ ctts: { apiKey: "key", unknown: "value" } }));
+  assert.equal(resolveCttsConfig(unknown).apiKey, "key");
+  assert.throws(() => cttsConfig(unknown), /ctts has unknown key/);
 });
 
 test("ctts confirmation decline sends no request and writes no MP3", async () => {
@@ -239,8 +276,10 @@ test("ctts reference manager adds a named ID, sets it as default, and exits", as
       ["Reference manager", KEYS.enter],
       ["Reference ID", `${id}${KEYS.enter}`],
       ["Reference name", KEYS.enter],
+      ["Add reference? Type yes to continue:", `yes${KEYS.enter}`],
       ["Reference manager", `${KEYS.down}${KEYS.down}${KEYS.enter}`],
       ["Default reference", KEYS.enter],
+      ["Set default reference? Type yes to continue:", `yes${KEYS.enter}`],
       ["Reference manager", `${KEYS.down}${KEYS.down}${KEYS.down}${KEYS.enter}`],
     ],
   );
@@ -293,10 +332,32 @@ test("ctts config keeps the configured default reference and secret on Enter", a
       ["Fish API key", KEYS.enter],
       ["Fish model", KEYS.enter],
       ["Default reference", KEYS.enter],
+      ["Apply ctts configuration? Type yes to continue:", `yes${KEYS.enter}`],
     ],
   );
   assert.deepEqual(saved.ctts, original.ctts);
   assert.equal(output.includes("fish-secret"), false);
+  assert.match(output, /ctts configuration saved/);
+});
+
+test("ctts config can repair a stale default after preview and confirmation", async () => {
+  const invalid = await profiles();
+  invalid.ctts.defaultReference = "removed";
+  let saved;
+  const { output } = await runInteractive(
+    () => runCtts(["config"], {
+      profiles: async () => invalid,
+      writeProfiles: async (value) => { saved = value; },
+    }),
+    [
+      ["Fish API address", KEYS.enter],
+      ["Fish API key", KEYS.enter],
+      ["Fish model", KEYS.enter],
+      ["Default reference", `${KEYS.down}${KEYS.enter}`],
+      ["Apply ctts configuration? Type yes to continue:", `yes${KEYS.enter}`],
+    ],
+  );
+  assert.equal(saved.ctts.defaultReference, "studio");
   assert.match(output, /ctts configuration saved/);
 });
 

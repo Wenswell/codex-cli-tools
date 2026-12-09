@@ -39,23 +39,15 @@ test("ccs isolates invalid profiles and preserves unrelated configuration when s
     await writeFile(join(home, ".codex", "config.toml"), 'model_provider = "codex"\n[model_providers.codex]\nbase_url = "https://old.example.test"\n');
     const models = await runCcs(["dist/bin/ccs.js", "models", "good", "--json"], home, env);
     assert.equal(JSON.parse(models).models[0].id, "local-model");
-    await assert.rejects(runCcs(["dist/bin/ccs.js", "list"], home, env), (error) => {
-      assert.equal(error.cause.code, 1);
-      assert.match(error.stdout, /good.*127\.0\.0\.1/);
-      assert.match(error.stdout, /broken\s+invalid/);
-      assert.match(error.stderr, /profiles\.codex\.broken/);
-      assert.equal(error.stderr.includes("private-key"), false);
-      return true;
-    });
+    const listed = await runCcs(["dist/bin/ccs.js", "list"], home, env);
+    assert.match(listed, /good.*127\.0\.0\.1/);
+    assert.match(listed, /broken\s+invalid/);
     const switched = await runCcs(["dist/bin/ccs.js", "use", "good"], home, env);
     assert.match(switched, /current:\s+CODEX good/);
     assert.deepEqual(JSON.parse(await readFile(profilesFile, "utf8")), { ...document, current: { ...document.current, codex: "good" } });
-    await assert.rejects(runCcs(["dist/bin/ccs.js"], home, env), (error) => {
-      assert.equal(error.cause.code, 1);
-      assert.match(error.stdout, /^CODEX:\s+good/m);
-      assert.match(error.stdout, /^CLAUDE:\s+invalid/m);
-      return true;
-    });
+    const status = await runCcs(["dist/bin/ccs.js"], home, env);
+    assert.match(status, /^CODEX:\s+good/m);
+    assert.match(status, /^CLAUDE:\s+invalid/m);
   } finally {
     await closeServer(server);
     await rm(home, { recursive: true, force: true });
@@ -103,12 +95,21 @@ test("ccs proxy contains configuration failures to their requests and recovers w
     await assert.rejects(runCcs(["dist/bin/cstt.js", "unread.wav", "-t"], home, env), /cstt.model must be a non-empty string/);
     assert.deepEqual(await request(), { status: 200, body: { ok: true } });
     for (const path of ["/v1/alpha/search", "/v1/responses/compact"]) {
-      const failed = await request(path);
-      assert.equal(failed.status, 500);
-      assert.match(JSON.stringify(failed.body), /proxy\.(search|compact)/);
+      assert.equal((await request(path)).status, 200);
       assert.equal((await request()).status, 200);
       assert.equal((await request(path, { "x-ccs-profile": "good" })).status, 200);
     }
+    const repairedRoute = await runCcsInteractive(
+      ["proxy", "search"],
+      home,
+      [
+        ["Route /alpha/search requests to", KEYS.enter],
+        ["Apply changes? Type yes to continue:", `yes${KEYS.enter}`],
+      ],
+      env,
+    );
+    assert.match(repairedRoute.output, /search:\s+down/);
+    assert.deepEqual(JSON.parse(await readFile(profilesFile, "utf8")).proxy.search, { enabled: false });
 
     const pending = request("/slow");
     await pendingRequest;
@@ -128,18 +129,15 @@ test("ccs proxy contains configuration failures to their requests and recovers w
       assert.equal(error.stderr.includes("private-key"), false);
       return true;
     });
-    await assert.rejects(runCcs(["dist/bin/ccs.js", "proxy"], home, env), (error) => {
-      assert.equal(error.cause.code, 1);
-      assert.match(error.stdout, /config: invalid profiles\.json: invalid JSON/);
-      assert.match(error.stdout, /status 200=\d+ 500=\d+/);
-      assert.match(error.stdout, /history \d+/);
-      assert.equal(`${error.stdout}${error.stderr}`.includes("private-key"), false);
-      return true;
-    });
+    const malformedStatus = await runCcs(["dist/bin/ccs.js", "proxy"], home, env);
+    assert.match(malformedStatus, /warning: invalid profiles\.json: invalid JSON/);
+    assert.match(malformedStatus, /status 200=\d+ 500=\d+/);
+    assert.match(malformedStatus, /history \d+/);
+    assert.equal(malformedStatus.includes("private-key"), false);
     assert.match(await runCcs(["dist/bin/ccs.js", "help"], home, env), /Usage:/);
     assert.match(await runCcs(["dist/bin/ccs.js", "version"], home, env), /^ccs \d/);
     const watched = await runCcsInteractive(["proxy", "watch"], home, [["q:quit", "q"]], env);
-    assert.match(watched.output, /config: invalid profiles\.json: invalid JSON/);
+    assert.match(watched.output, /warning: invalid profiles\.json: invalid JSON/);
     assert.equal((await health()).pid, initialHealth.pid);
     assert.equal(await readFile(profilesFile, "utf8"), malformed);
 

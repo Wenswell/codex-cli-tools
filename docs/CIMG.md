@@ -4,9 +4,10 @@
 
 Defaults for profile, model, ratio, size, quality, and output directory can be configured interactively using `cimg config`, which stores configuration under the `cimg` section of `~/.config/codex-tools/profiles.json`. Profile names, including those passed with `--profile`, resolve in `profiles.codex`.
 
-`cimg` validates its own section and selected Codex profile. Configuration edits
-preserve unrelated sections. See [configuration errors](./CCS.md#configuration-errors)
-for shared file behavior.
+Invalid saved optional defaults produce a warning and use the built-in value for
+the current command. `cimg config` previews the repaired values and writes them
+only after exact `yes`; configuration edits preserve unrelated sections. See
+[configuration errors](./CCS.md#configuration-errors) for shared file behavior.
 
 ```bash
 cimg
@@ -22,7 +23,7 @@ cimg -v
 cimg --help
 ```
 
-The built-in defaults are `1:1`, `1024x1024`, and `auto` quality. Ratios are fixed to `1:1`, `3:2`, `2:3`, `4:3`, `3:4`, `16:9`, `9:16`, `21:9`, and `9:21`; each ratio accepts only the sizes printed by `cimg --help`. Quality accepts `auto`, `low`, `medium`, or `high`. Missing settings use these defaults; an explicitly invalid ratio, size, or quality reports the `cimg` field before confirmation or an API request.
+The built-in defaults are `1:1`, `1024x1024`, and `auto` quality. Ratios are fixed to `1:1`, `3:2`, `2:3`, `4:3`, `3:4`, `16:9`, `9:16`, `21:9`, and `9:21`; each ratio accepts only the sizes printed by `cimg --help`. Quality accepts `auto`, `low`, `medium`, or `high`. Missing settings use these defaults; an invalid saved ratio, size, quality, or optional profile warns and uses its safe default for that command. Invalid command-line values remain argument errors.
 
 With no arguments, `cimg` prints the active profile (or configured default), base URL, API key state, model, defaults, output directory, and request log path. Generation and editing print the complete request plan and write nothing until you type exact `yes`. Use `-i` or `--image` for one reference image, and repeat it for multiple references; accepted files are PNG, JPEG, and WebP, with at most 16 inputs smaller than 50 MiB each. Inputs are fingerprinted before confirmation and checked again before upload. After confirmation, an interactive terminal immediately prints the active size, quality, and elapsed time, then refreshes that line every 10 seconds. Non-interactive output prints one start line. The endpoint does not expose real progress, so `cimg` does not display a percentage. Press `Ctrl-C` to abort an active request; the CLI exits with status `130` after recording the cancellation. The default output is `~/Pictures/cimg/image-<timestamp>.png`; the directory is created after confirmation when needed, and existing files are not overwritten. `-o` or `--out` selects another PNG path. Completion output and logs use the PNG's actual IHDR dimensions and warn when the provider returns a different size from the request; `cimg` does not resize the image.
 

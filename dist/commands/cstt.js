@@ -2,13 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { confirmApply } from "../lib/confirm.js";
 import { formatDurationMs } from "../lib/format.js";
-import { colorPath, colorUrl, formatError } from "../lib/output.js";
+import { colorPath, colorUrl, configStatusValue, formatError, printConfigWarnings, printKeyValue } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath } from "../lib/paths.js";
-import { csttConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
+import { csttConfig, inspectConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
-import { maskSecret, padVisibleRight, textDim, textGreen, textRed } from "../lib/text.js";
+import { maskSecret, padVisibleRight, textDim, textGreen, textRed, textYellow } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
 export const CSTT_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions";
 export const CSTT_MODEL = "whisper-large-v3-turbo";
@@ -61,14 +62,16 @@ export async function runCstt(argv, overrides = {}) {
     if (argv[0] === "config") {
         if (argv.length !== 1)
             throw new Error("usage: cstt config");
-        await runCsttConfig(await dependencies.profiles(), dependencies.writeProfiles);
+        await runCsttConfig(await dependencies.profiles(), dependencies.writeProfiles, confirmApply);
         return;
     }
     const profiles = await dependencies.profiles();
-    const config = resolveCsttConfig(profiles);
+    const inspection = inspectCsttConfig(profiles);
+    printConfigWarnings(inspection.issues, "cstt config");
+    const config = inspection.config;
     const args = parseCsttArgs(argv, config);
     if (!config.apiKey)
-        throw new Error("Groq API key is missing; run cstt config");
+        throw new Error("Groq API key is missing or invalid; run cstt config");
     const audio = await readAudioInput(args.inputPath);
     const outputPath = args.stdout ? undefined : args.outputPath ?? defaultOutputPath(audio.path, args.responseFormat);
     if (outputPath)
@@ -277,22 +280,45 @@ export function parseCsttArgs(argv, defaults = {}) {
     };
 }
 export function resolveCsttConfig(profiles) {
-    const config = csttConfig(profiles);
+    return inspectCsttConfig(profiles).config;
+}
+function inspectCsttConfig(profiles) {
+    const inspection = inspectConfig(profiles, "cstt", (file) => csttConfig(file));
+    const config = inspection.config;
+    const issues = [...inspection.issues];
+    const addIssue = (field, message) => {
+        issues.push({ field, message: `invalid profiles.json: ${message}` });
+    };
+    const model = config.model && CSTT_MODELS.includes(config.model)
+        ? config.model
+        : CSTT_MODEL;
+    if (config.model && model !== config.model) {
+        addIssue("cstt.model", `cstt.model must be one of ${CSTT_MODELS.join(" | ")}`);
+    }
+    const language = config.language && /^[a-z]{2}$/iu.test(config.language) ? config.language : CSTT_LANGUAGE;
+    if (config.language && language !== config.language) {
+        addIssue("cstt.language", "cstt.language must be an ISO-639-1 code");
+    }
     return {
-        apiKey: config.apiKey?.trim() || undefined,
-        model: config.model ?? CSTT_MODEL,
-        language: config.language ?? CSTT_LANGUAGE,
-        prompt: config.prompt,
+        config: {
+            apiKey: config.apiKey?.trim() || undefined,
+            model,
+            language,
+            prompt: config.prompt?.trim() || undefined,
+        },
+        issues,
     };
 }
-export async function runCsttConfig(profiles, writeProfilesImpl = writeProfiles) {
+export async function runCsttConfig(profiles, writeProfilesImpl = writeProfiles, confirm = confirmApply) {
     const data = profiles ?? await readProfiles();
     if (!isInteractive()) {
         console.log(textDim("cstt config requires a terminal; no configuration was written."));
         printStatus(data);
         return;
     }
-    const current = csttConfig(data);
+    const inspection = inspectCsttConfig(data);
+    const current = inspection.config;
+    printConfigWarnings(inspection.issues, "cstt config");
     const apiKey = await input("Groq API key", {
         default: current.apiKey,
         defaultLabel: current.apiKey ? maskSecret(current.apiKey) : undefined,
@@ -319,6 +345,13 @@ export async function runCsttConfig(profiles, writeProfilesImpl = writeProfiles)
         },
     };
     csttConfig(next);
+    printKeyValue("key:", apiKey ? "set" : "missing", 10);
+    printKeyValue("model:", model, 10);
+    printKeyValue("language:", language.toLowerCase(), 10);
+    printKeyValue("prompt:", promptValue === "-" || !promptValue ? "none" : "set", 10);
+    printKeyValue("confirm:", "no changes are written unless you type yes", 10);
+    if (!(await confirm()))
+        return;
     await writeProfilesImpl(next, data);
     console.log(`\ncstt configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
     printStatus(next);
@@ -474,11 +507,15 @@ async function requestTranscription(fetchImpl, apiKey, audio, args, requestId, a
     }
 }
 function printStatus(profiles) {
-    const config = resolveCsttConfig(profiles);
+    const inspection = inspectCsttConfig(profiles);
+    const config = inspection.config;
+    printConfigWarnings(inspection.issues, "cstt config");
     printCsttValue("api:", colorUrl(CSTT_ENDPOINT));
-    printCsttValue("key:", config.apiKey ? textGreen("set") : textRed("missing"));
-    printCsttValue("model:", config.model);
-    printCsttValue("language:", config.language);
+    printCsttValue("key:", inspection.issues.some((issue) => issue.field === "cstt.apiKey")
+        ? textYellow("invalid")
+        : config.apiKey ? textGreen("set") : textRed("missing"));
+    printCsttValue("model:", configStatusValue(inspection.issues, "cstt.model", config.model));
+    printCsttValue("language:", configStatusValue(inspection.issues, "cstt.language", config.language));
     printCsttValue("prompt:", config.prompt ?? "none");
     printCsttValue("log:", colorPath(formatHomePath(csttRequestsPath())));
     console.log("commands: cstt FILE [-o TEXT_FILE] [-t] | config | version|-v | --help");

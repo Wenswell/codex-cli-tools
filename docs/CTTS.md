@@ -1,8 +1,12 @@
 # ctts
 
-`ctts` validates its own configuration section before sending a request.
-Configuration edits preserve unrelated sections. See
-[configuration errors](./CCS.md#configuration-errors) for shared file behavior.
+`ctts` warns about invalid saved optional settings and uses built-in API address
+and model defaults for that command. A missing API key or reference fails only
+the synthesis that needs it; an explicit valid reference works if the saved
+default is stale. `ctts config` and `ctts reference` remain available to repair
+settings, preview changes, and write only after exact `yes`. Edits preserve
+unrelated sections. See [configuration errors](./CCS.md#configuration-errors)
+for shared file behavior.
 
 `ctts` generates MP3 audio through Fish Audio's native `POST /v1/tts` API. It
 stores settings in the `ctts` section of `~/.config/codex-tools/profiles.json`.

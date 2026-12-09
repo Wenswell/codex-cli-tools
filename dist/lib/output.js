@@ -10,6 +10,14 @@ export function formatError(error) {
 export function printError(tool, error) {
     console.error(`${textRed(`${tool}:`)} ${formatError(error)}`);
 }
+export function printConfigWarnings(issues, command) {
+    for (const message of new Set(issues.map((issue) => issue.message))) {
+        console.error(`${textYellow("warning:")} ${message.replace(/^invalid profiles\.json: /, "profiles.json: ")}; run ${command}`);
+    }
+}
+export function configStatusValue(issues, field, value) {
+    return issues.some((issue) => issue.field === field) ? textYellow("invalid") : value;
+}
 export function printKeyValue(label, value, width = 8) {
     console.log(`${padVisibleRight(label, width)} ${value}`);
 }

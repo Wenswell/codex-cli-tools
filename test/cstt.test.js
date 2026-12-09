@@ -4,9 +4,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parseCsttArgs, resolveCsttConfig, runCstt } from "../dist/commands/cstt.js";
+import { CSTT_MODEL, parseCsttArgs, resolveCsttConfig, runCstt } from "../dist/commands/cstt.js";
 import { parseProfiles } from "../dist/lib/profiles.js";
-import { captureStdout, KEYS, runInteractive } from "./helpers/terminal.js";
+import { captureStderr, captureStdout, KEYS, runInteractive } from "./helpers/terminal.js";
 
 const apiKey = "groq-secret";
 const profiles = async () => ({ cstt: { apiKey }, cimg: { model: 1 }, profiles: { codex: false } });
@@ -45,13 +45,39 @@ test("cstt retains the original transport cause through retry and private diagno
   }
 });
 
-test("cstt accepts API key and transcription defaults in profiles", () => {
+test("cstt retains valid settings and uses built-in defaults for invalid fields", () => {
   assert.deepEqual(parseProfiles(JSON.stringify({
     cstt: { apiKey, model: "whisper-large-v3", language: "en", prompt: "Use names" },
   })).cstt, { apiKey, model: "whisper-large-v3", language: "en", prompt: "Use names" });
-  assert.throws(() => resolveCsttConfig(parseProfiles(JSON.stringify({ cstt: { apiUrl: "https://example.test" } }))), /cstt has unknown key/);
-  assert.throws(() => resolveCsttConfig(parseProfiles(JSON.stringify({ cstt: { apiKey: " " } }))), /cstt.apiKey must be a non-empty string/);
-  assert.throws(() => resolveCsttConfig({ cstt: { model: 1 } }), /cstt.model must be a non-empty string/);
+  assert.deepEqual(resolveCsttConfig(parseProfiles(JSON.stringify({ cstt: { apiUrl: "https://example.test" } }))), {
+    apiKey: undefined,
+    model: CSTT_MODEL,
+    language: "zh",
+    prompt: undefined,
+  });
+  assert.deepEqual(resolveCsttConfig({ cstt: { apiKey: " ", model: 1, language: "en", prompt: "Use names", unknown: true } }), {
+    apiKey: undefined,
+    model: CSTT_MODEL,
+    language: "en",
+    prompt: "Use names",
+  });
+});
+
+test("cstt status keeps usable output when its section has invalid fields", async () => {
+  const invalid = {
+    cstt: { apiKey: " ", model: 1, language: "english", prompt: " ", unknown: "value" },
+  };
+  let output;
+  const warnings = await captureStderr(async () => {
+    output = await captureStdout(() => runCstt([], { profiles: async () => invalid }));
+  });
+  assert.match(output, /^key:\s+invalid$/m);
+  assert.match(output, /^model:\s+invalid$/m);
+  assert.match(output, /^language:\s+invalid$/m);
+  assert.match(output, /commands: cstt/);
+  assert.match(warnings, /cstt\.model/);
+  assert.match(warnings, /cstt\.language/);
+  assert.match(warnings, /cstt\.unknown/);
 });
 
 test("cstt parses transcription options and enables verbose JSON for timestamps", () => {
@@ -307,6 +333,7 @@ test("cstt config saves defaults, keeps them on Enter, and clears the prompt wit
       ["Whisper model", `${KEYS.up}${KEYS.enter}`],
       ["Default language", `EN${KEYS.enter}`],
       ["Default prompt", `Default spelling hint${KEYS.enter}`],
+      ["Apply changes? Type yes to continue:", `yes${KEYS.enter}`],
     ],
   );
   assert.deepEqual(saved.cstt, {
@@ -328,6 +355,7 @@ test("cstt config saves defaults, keeps them on Enter, and clears the prompt wit
     ["Whisper model", KEYS.enter],
     ["Default language", KEYS.enter],
     ["Default prompt", KEYS.enter],
+    ["Apply changes? Type yes to continue:", `yes${KEYS.enter}`],
   ]);
   assert.deepEqual(saved.cstt, (await configuredProfiles()).cstt);
 
@@ -336,6 +364,7 @@ test("cstt config saves defaults, keeps them on Enter, and clears the prompt wit
     ["Whisper model", KEYS.enter],
     ["Default language", KEYS.enter],
     ["Default prompt", `-${KEYS.enter}`],
+    ["Apply changes? Type yes to continue:", `yes${KEYS.enter}`],
   ]);
   assert.equal(saved.cstt.prompt, undefined);
 });

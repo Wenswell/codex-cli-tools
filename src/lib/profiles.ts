@@ -50,6 +50,42 @@ export type CsttConfig = {
 // A parsed document is not validated configuration. Validate fields at their consumer.
 export type ProfilesFile = Record<string, unknown>;
 
+export type ConfigIssue = { field: string; message: string };
+
+// Status and repair flows can retain valid fields while reporting damaged siblings.
+export function inspectConfig<T extends object>(
+  file: ProfilesFile,
+  section: string,
+  validate: (file: ProfilesFile) => T,
+): { config: Partial<T>; issues: ConfigIssue[] } {
+  const config: Partial<T> = {};
+  const issues: ConfigIssue[] = [];
+  const value = file[section];
+  if (value === undefined) return { config, issues };
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {
+      config,
+      issues: [{ field: section, message: `invalid profiles.json: ${section} must be an object` }],
+    };
+  }
+  for (const [key, item] of Object.entries(value)) {
+    try {
+      Object.assign(config, validate({ [section]: { [key]: item } }));
+    } catch (error) {
+      let message = error instanceof Error ? error.message : String(error);
+      const unknownKeyPrefix = `invalid profiles.json: ${section} has unknown key: `;
+      if (message.startsWith(unknownKeyPrefix)) {
+        message = `invalid profiles.json: ${section}.${message.slice(unknownKeyPrefix.length)} is an unknown key`;
+      }
+      issues.push({
+        field: `${section}.${key}`,
+        message,
+      });
+    }
+  }
+  return { config, issues };
+}
+
 export function assertProfile(value: unknown, name: string): Profile {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`profile ${name} is invalid`);
@@ -171,6 +207,7 @@ export function validateProfiles(file: ProfilesFile, label = "profiles.json"): v
     proxyRouteConfig(file, "compact");
     cimgConfig(file);
     cttsConfig(file);
+    assertCttsDefaultReference(file.ctts);
     csttConfig(file);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -254,8 +291,13 @@ function assertCttsConfig(value: unknown): asserts value is CttsConfig | undefin
     }
   }
 
+}
+
+function assertCttsDefaultReference(value: unknown): void {
+  if (value === undefined) return;
+  const config = value as Record<string, unknown>;
   if (config.defaultReference !== undefined
-    && (!config.references || !Object.hasOwn(config.references, config.defaultReference as string))) {
+    && (!config.references || !Object.hasOwn(config.references as object, config.defaultReference as string))) {
     throw new Error("invalid profiles.json: ctts.defaultReference must name a configured reference");
   }
 }

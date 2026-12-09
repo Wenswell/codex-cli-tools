@@ -2,14 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, chmod, mkdir, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { dirname, extname, join, resolve } from "node:path";
-import { rejectRemovedYesFlags } from "../lib/confirm.js";
+import { confirmApply, rejectRemovedYesFlags } from "../lib/confirm.js";
 import { formatDurationMs } from "../lib/format.js";
-import { colorPath, colorUrl, formatError, printKeyValue } from "../lib/output.js";
+import { colorPath, colorUrl, configStatusValue, formatError, printConfigWarnings, printKeyValue } from "../lib/output.js";
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath, homeDir } from "../lib/paths.js";
-import { cttsConfig, readProfiles, writeProfiles, type CttsConfig, type ProfilesFile } from "../lib/profiles.js";
+import { cttsConfig, inspectConfig, readProfiles, writeProfiles, type CttsConfig, type ConfigIssue, type ProfilesFile } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
-import { maskSecret, textDim, textGreen, textRed } from "../lib/text.js";
+import { maskSecret, textDim, textGreen, textRed, textYellow } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
 
 export const CTTS_DEFAULT_API_URL = "https://api.fish.audio";
@@ -101,7 +101,7 @@ export async function runCtts(argv: string[], overrides: Partial<CttsDependencie
   }
   if (argv[0] === "config") {
     if (argv.length !== 1) throw new Error("usage: ctts config");
-    await runCttsConfig(await dependencies.profiles(), dependencies.writeProfiles);
+    await runCttsConfig(await dependencies.profiles(), dependencies.writeProfiles, dependencies.confirm);
     return;
   }
   if (argv[0] === "reference") {
@@ -111,8 +111,10 @@ export async function runCtts(argv: string[], overrides: Partial<CttsDependencie
   }
 
   const profiles = await dependencies.profiles();
-  const config = resolveCttsConfig(profiles);
-  if (!config.apiKey) throw new Error("Fish API key is missing; run ctts config");
+  const inspection = inspectCttsConfig(profiles);
+  printConfigWarnings(inspection.issues, "ctts config");
+  const config = inspection.config;
+  if (!config.apiKey) throw new Error("Fish API key is missing or invalid; run ctts config");
   const args = parseArgs(argv, dependencies.now(), config);
   const selected = resolveReference(config, args.reference);
   await assertOutputAvailable(args.outputPath);
@@ -183,15 +185,40 @@ export async function runCtts(argv: string[], overrides: Partial<CttsDependencie
 }
 
 export function resolveCttsConfig(profiles: ProfilesFile): CttsResolvedConfig {
-  const config = cttsConfig(profiles);
-  const apiUrl = config.apiUrl?.trim() || CTTS_DEFAULT_API_URL;
+  return inspectCttsConfig(profiles).config;
+}
+
+function inspectCttsConfig(profiles: ProfilesFile): { config: CttsResolvedConfig; issues: ConfigIssue[] } {
+  const inspection = inspectConfig(profiles, "ctts", (file) => cttsConfig(file));
+  const config = inspection.config as Partial<CttsConfig>;
+  const issues = inspection.issues.filter((issue) => issue.field !== "ctts.references");
+  const references = readCttsReferences(profiles, issues);
+  let apiUrl = config.apiUrl?.trim() || CTTS_DEFAULT_API_URL;
+  let endpoint: string;
+  try {
+    endpoint = buildTtsEndpoint(apiUrl);
+  } catch (error) {
+    issues.push({ field: "ctts.apiUrl", message: `invalid profiles.json: ${error instanceof Error ? error.message : String(error)}` });
+    apiUrl = CTTS_DEFAULT_API_URL;
+    endpoint = buildTtsEndpoint(apiUrl);
+  }
+  const defaultReference = config.defaultReference?.trim() || undefined;
+  if (defaultReference && !Object.hasOwn(references, defaultReference)) {
+    issues.push({
+      field: "ctts.defaultReference",
+      message: "invalid profiles.json: ctts.defaultReference must name a configured reference",
+    });
+  }
   return {
-    apiUrl,
-    endpoint: buildTtsEndpoint(apiUrl),
-    apiKey: config.apiKey?.trim() || undefined,
-    model: config.model?.trim() || CTTS_DEFAULT_MODEL,
-    references: { ...(config.references ?? {}) },
-    defaultReference: config.defaultReference?.trim() || undefined,
+    config: {
+      apiUrl,
+      endpoint,
+      apiKey: config.apiKey?.trim() || undefined,
+      model: config.model?.trim() || CTTS_DEFAULT_MODEL,
+      references,
+      defaultReference: defaultReference && Object.hasOwn(references, defaultReference) ? defaultReference : undefined,
+    },
+    issues,
   };
 }
 
@@ -358,6 +385,7 @@ function buildBaseEvent(
 export async function runCttsConfig(
   profiles?: ProfilesFile,
   writeProfilesImpl: typeof writeProfiles = writeProfiles,
+  confirm: (action: string) => Promise<boolean> = confirmCtts,
 ): Promise<void> {
   const data = profiles ?? await readProfiles();
   if (!isInteractive()) {
@@ -365,9 +393,11 @@ export async function runCttsConfig(
     printStatus(data);
     return;
   }
-  const current = cttsConfig(data);
+  const inspection = inspectCttsConfig(data);
+  const current = inspection.config;
+  printConfigWarnings(inspection.issues, "ctts config");
   const apiUrl = await input("Fish API address", {
-    default: current.apiUrl ?? CTTS_DEFAULT_API_URL,
+    default: current.apiUrl,
     validate: (value) => {
       try {
         buildTtsEndpoint(value);
@@ -387,7 +417,7 @@ export async function runCttsConfig(
     default: current.model ?? CTTS_DEFAULT_MODEL,
     validate: (value) => value ? null : "model is required",
   });
-  const references = current.references ?? {};
+  const references = current.references;
   const referenceChoices = [
     { value: "", label: "none", hint: "require -r for each request" },
     ...Object.entries(references).map(([name, id]) => ({ value: name, label: name, hint: id })),
@@ -404,6 +434,13 @@ export async function runCttsConfig(
   };
   const nextProfiles: ProfilesFile = { ...data, ctts: next };
   cttsConfig(nextProfiles);
+  printKeyValue("api:", colorUrl(next.apiUrl!), 8);
+  printKeyValue("key:", next.apiKey ? "set" : "missing", 8);
+  printKeyValue("model:", next.model!, 8);
+  printKeyValue("default:", next.defaultReference ?? "none", 8);
+  printKeyValue("references:", Object.keys(references).join(", ") || "none", 8);
+  printKeyValue("confirm:", "no changes are written unless you type yes", 8);
+  if (!(await confirm("Apply ctts configuration?"))) return;
   await writeProfilesImpl(nextProfiles, data);
   console.log(`\nctts configuration saved: ${colorPath(join(codexToolsConfigDir(), "profiles.json"))}`);
   printStatus(nextProfiles);
@@ -419,7 +456,8 @@ async function runReferenceManager(dependencies: CttsDependencies): Promise<void
 
   while (true) {
     printReferences(profiles);
-    const references = Object.entries(cttsConfig(profiles).references ?? {});
+    const inspection = inspectCttsConfig(profiles);
+    const references = Object.entries(inspection.config.references);
     const choices = [
       { value: "add", label: "add reference" },
       ...(references.length ? [
@@ -443,8 +481,9 @@ async function runReferenceManager(dependencies: CttsDependencies): Promise<void
 }
 
 async function addReference(profiles: ProfilesFile, dependencies: CttsDependencies): Promise<ProfilesFile> {
-  const config = cttsConfig(profiles);
-  const references = config.references ?? {};
+  const config = editableCttsSection(profiles.ctts);
+  const inspection = inspectCttsConfig(profiles);
+  const references = inspection.config.references;
   const referenceId = await input("Reference ID", {
     validate: (value) => {
       if (!value) return "a reference ID is required";
@@ -460,14 +499,16 @@ async function addReference(profiles: ProfilesFile, dependencies: CttsDependenci
   const nextReferences = Object.fromEntries([...Object.entries(references), [name, referenceId]]);
   const nextProfiles: ProfilesFile = { ...profiles, ctts: { ...config, references: nextReferences } };
   printKeyValue("add:", `${name} (${referenceId})`);
+  if (!(await dependencies.confirm("Add reference?"))) return profiles;
   await writeReferenceProfiles(profiles, nextProfiles, dependencies);
   printKeyValue("result:", textGreen("saved"));
   return nextProfiles;
 }
 
 async function removeReference(profiles: ProfilesFile, dependencies: CttsDependencies): Promise<ProfilesFile> {
-  const config = cttsConfig(profiles);
-  const references = config.references ?? {};
+  const config = editableCttsSection(profiles.ctts);
+  const inspection = inspectCttsConfig(profiles);
+  const references = inspection.config.references;
   const name = await select("Remove which reference?", Object.entries(references).map(([name, id]) => ({
     value: name,
     label: name,
@@ -477,7 +518,7 @@ async function removeReference(profiles: ProfilesFile, dependencies: CttsDepende
   if (!(await dependencies.confirm("Remove reference?"))) return profiles;
 
   const nextReferences = Object.fromEntries(Object.entries(references).filter(([entry]) => entry !== name));
-  const nextConfig: CttsConfig = {
+  const nextConfig = {
     ...config,
     references: nextReferences,
     defaultReference: config.defaultReference === name ? undefined : config.defaultReference,
@@ -489,17 +530,21 @@ async function removeReference(profiles: ProfilesFile, dependencies: CttsDepende
 }
 
 async function setDefaultReference(profiles: ProfilesFile, dependencies: CttsDependencies): Promise<ProfilesFile> {
-  const config = cttsConfig(profiles);
-  const references = config.references ?? {};
+  const config = editableCttsSection(profiles.ctts);
+  const inspection = inspectCttsConfig(profiles);
+  const references = inspection.config.references;
+  const currentDefault = typeof config.defaultReference === "string"
+    && Object.hasOwn(references, config.defaultReference) ? config.defaultReference : undefined;
   const name = await select("Default reference", Object.entries(references).map(([name, id]) => ({
     value: name,
     label: name,
     hint: id,
-  })), { default: config.defaultReference });
-  if (name === config.defaultReference) return profiles;
+  })), { default: currentDefault });
+  if (name === currentDefault) return profiles;
 
   const nextProfiles: ProfilesFile = { ...profiles, ctts: { ...config, defaultReference: name } };
   printKeyValue("default:", `${name} (${references[name]})`);
+  if (!(await dependencies.confirm("Set default reference?"))) return profiles;
   await writeReferenceProfiles(profiles, nextProfiles, dependencies);
   printKeyValue("result:", textGreen("saved"));
   return nextProfiles;
@@ -514,21 +559,65 @@ async function writeReferenceProfiles(
   if (JSON.stringify(latest) !== JSON.stringify(current)) {
     throw new Error("profiles.json changed while the reference manager was open; run ctts reference again");
   }
-  cttsConfig(next);
+  const config = editableCttsSection(next.ctts);
+  cttsConfig({ ctts: { references: config.references } });
   await dependencies.writeProfiles(next, current);
 }
 
 function printReferences(profiles: ProfilesFile): void {
-  const config = cttsConfig(profiles);
-  const references = Object.entries(config.references ?? {});
+  const inspection = inspectCttsConfig(profiles);
+  printConfigWarnings(inspection.issues, "ctts config");
+  const config = inspection.config;
+  const references = Object.entries(config.references);
+  const rawDefault = editableCttsSection(profiles.ctts).defaultReference;
   printKeyValue("default:", config.defaultReference
-    ? `${config.defaultReference} (${config.references?.[config.defaultReference]})`
+    ? `${config.defaultReference} (${config.references[config.defaultReference]})`
+    : typeof rawDefault === "string"
+      ? `${rawDefault} (invalid)`
     : "-");
   if (!references.length) {
     printKeyValue("references:", "none");
     return;
   }
   for (const [name, id] of references) printKeyValue(`${name}:`, id);
+}
+
+function editableCttsSection(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function readCttsReferences(profiles: ProfilesFile, issues: ConfigIssue[]): Record<string, string> {
+  const section = editableCttsSection(profiles.ctts);
+  const value = section.references;
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    issues.push({
+      field: "ctts.references",
+      message: "invalid profiles.json: ctts.references must be an object of names and reference IDs",
+    });
+    return {};
+  }
+  const references: Record<string, string> = {};
+  const ids = new Set<string>();
+  for (const [name, id] of Object.entries(value)) {
+    if (!name.trim() || name !== name.trim()) {
+      issues.push({ field: `ctts.references.${name}`, message: "invalid profiles.json: ctts reference names must be non-empty and trimmed" });
+      continue;
+    }
+    if (typeof id !== "string" || !id.trim() || id !== id.trim()) {
+      issues.push({ field: `ctts.references.${name}`, message: `invalid profiles.json: ctts reference ${name} must have a non-empty trimmed ID` });
+      continue;
+    }
+    if (ids.has(id)) {
+      issues.push({ field: `ctts.references.${name}`, message: `invalid profiles.json: ctts reference ID must have one name: ${id}` });
+      continue;
+    }
+    references[name] = id;
+    ids.add(id);
+  }
+  return references;
 }
 
 async function requestAudio(
@@ -624,13 +713,18 @@ async function requestAudio(
 }
 
 function printStatus(profiles: ProfilesFile): void {
-  const config = resolveCttsConfig(profiles);
-  printKeyValue("api:", colorUrl(config.apiUrl));
-  printKeyValue("key:", config.apiKey ? textGreen("set") : textRed("missing"));
-  printKeyValue("model:", config.model);
+  const inspection = inspectCttsConfig(profiles);
+  const config = inspection.config;
+  printConfigWarnings(inspection.issues, "ctts config");
+  printKeyValue("api:", configStatusValue(inspection.issues, "ctts.apiUrl", colorUrl(config.apiUrl)));
+  printKeyValue("key:", inspection.issues.some((issue) => issue.field === "ctts.apiKey")
+    ? textYellow("invalid")
+    : config.apiKey ? textGreen("set") : textRed("missing"));
+  printKeyValue("model:", configStatusValue(inspection.issues, "ctts.model", config.model));
+  const rawDefault = editableCttsSection(profiles.ctts).defaultReference;
   const defaultReference = config.defaultReference
     ? `${config.defaultReference} (${config.references[config.defaultReference]})`
-    : "-";
+    : rawDefault !== undefined ? textYellow("invalid") : "-";
   printKeyValue("default:", defaultReference);
   const refs = Object.entries(config.references);
   printKeyValue("references:", refs.length ? refs.map(([name, id]) => `${name}=${id}`).join(", ") : "none");
@@ -675,7 +769,7 @@ function printHelp(): void {
 
 async function confirmCtts(action: string): Promise<boolean> {
   if (!isInteractive()) {
-    const verb = action === "Generate audio?" ? "generated" : "removed";
+    const verb = action === "Generate audio?" ? "generated" : action === "Remove reference?" ? "removed" : "applied";
     console.log(textDim(`not ${verb}. Re-run in an interactive terminal and type yes to continue.`));
     return false;
   }

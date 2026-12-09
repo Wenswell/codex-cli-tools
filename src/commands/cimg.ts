@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, chmod, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { rejectRemovedYesFlags } from "../lib/confirm.js";
+import { confirmApply, rejectRemovedYesFlags } from "../lib/confirm.js";
 import { ensureDir } from "../lib/fs.js";
 import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
-import { colorPath, colorUrl, formatError, printKeyValue } from "../lib/output.js";
+import { colorPath, colorUrl, configStatusValue, formatError, printConfigWarnings, printKeyValue } from "../lib/output.js";
 import { codexToolsCacheDir, formatHomePath, homeDir, profilesPath } from "../lib/paths.js";
-import { assertProfile, cimgConfig, currentProfileName, profileFor, profilesOf, readProfiles, writeProfiles, type Profile, type ProfilesFile } from "../lib/profiles.js";
+import { assertProfile, cimgConfig, currentProfileName, inspectConfig, profileFor, profilesOf, readProfiles, writeProfiles, type CimgConfig, type ConfigIssue, type Profile, type ProfilesFile } from "../lib/profiles.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { textDim, textGreen, textRed, textYellow } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -72,24 +72,65 @@ export type CimgResolvedDefaults = {
 };
 
 export function resolveCimgDefaults(profiles: ProfilesFile): CimgResolvedDefaults {
-  const config = cimgConfig(profiles);
-  const ratio = config.ratio ?? CIMG_DEFAULT_RATIO;
-  if (!isRatio(ratio)) {
-    throw new Error(`invalid profiles.json: cimg.ratio must be one of ${Object.keys(CIMG_SIZES).join(" | ")}`);
-  }
-  const size = config.size ?? CIMG_DEFAULT_SIZES[ratio];
-  if (!(CIMG_SIZES[ratio] as readonly string[]).includes(size)) {
-    throw new Error(`invalid profiles.json: cimg.size for ${ratio} must be one of ${CIMG_SIZES[ratio].join(" | ")}`);
-  }
-  const quality = config.quality ?? CIMG_DEFAULT_QUALITY;
-  if (!isQuality(quality)) {
-    throw new Error("invalid profiles.json: cimg.quality must be one of auto | low | medium | high");
-  }
-  const model = config.model?.trim() || CIMG_MODEL;
-  const outputDir = config.outputDir?.trim() ? resolve(config.outputDir.trim()) : cimgDefaultOutputDir();
-  const profile = config.profile?.trim() || undefined;
+  return inspectCimgDefaults(profiles).defaults;
+}
 
-  return { profile, model, ratio, size, quality, outputDir };
+function inspectCimgDefaults(profiles: ProfilesFile): {
+  config: Partial<CimgConfig>;
+  defaults: CimgResolvedDefaults;
+  issues: ConfigIssue[];
+} {
+  const inspection = inspectConfig(profiles, "cimg", (file) => cimgConfig(file));
+  const config = inspection.config as Partial<CimgConfig>;
+  const issues = [...inspection.issues];
+  const addIssue = (field: string, message: string): void => {
+    const detail = message.replace(/^invalid profiles\.json: /, "");
+    const fieldMessage = detail.startsWith(`${field} `) ? detail : `${field}: ${detail}`;
+    issues.push({ field, message: `invalid profiles.json: ${fieldMessage}` });
+  };
+
+  const ratio = config.ratio && isRatio(config.ratio) ? config.ratio : CIMG_DEFAULT_RATIO;
+  if (config.ratio && !isRatio(config.ratio)) {
+    addIssue("cimg.ratio", `cimg.ratio must be one of ${Object.keys(CIMG_SIZES).join(" | ")}`);
+  }
+  const size = config.size && (CIMG_SIZES[ratio] as readonly string[]).includes(config.size)
+    ? config.size
+    : CIMG_DEFAULT_SIZES[ratio];
+  if (config.size && size !== config.size) {
+    addIssue("cimg.size", `cimg.size for ${ratio} must be one of ${CIMG_SIZES[ratio].join(" | ")}`);
+  }
+  const quality = config.quality && isQuality(config.quality) ? config.quality : CIMG_DEFAULT_QUALITY;
+  if (config.quality && !isQuality(config.quality)) {
+    addIssue("cimg.quality", "cimg.quality must be one of auto | low | medium | high");
+  }
+  let profile = config.profile?.trim() || undefined;
+  if (profile) {
+    try {
+      const selected = profileFor(profiles, "codex", profile);
+      if (!selected) {
+        addIssue("cimg.profile", `profiles.codex.${profile} was not found`);
+        profile = undefined;
+      } else if (!selected.baseURL.trim() || !selected.apiKey.trim()) {
+        addIssue("cimg.profile", `profiles.codex.${profile} requires baseURL and apiKey`);
+        profile = undefined;
+      }
+    } catch (error) {
+      addIssue("cimg.profile", error instanceof Error ? error.message : String(error));
+      profile = undefined;
+    }
+  }
+  return {
+    config,
+    defaults: {
+      profile,
+      model: config.model ?? CIMG_MODEL,
+      ratio,
+      size,
+      quality,
+      outputDir: config.outputDir?.trim() ? resolve(config.outputDir.trim()) : cimgDefaultOutputDir(),
+    },
+    issues,
+  };
 }
 
 type CimgMode = "generate" | "edit";
@@ -195,9 +236,11 @@ export async function runCimg(argv: string[], overrides: Partial<CimgDependencie
   }
 
   const profilesData = await dependencies.profiles();
-  const cimgDefaults = resolveCimgDefaults(profilesData);
+  const configInspection = inspectCimgDefaults(profilesData);
+  printConfigWarnings(configInspection.issues, "cimg config");
+  const cimgDefaults = configInspection.defaults;
   const args = parseArgs(argv, dependencies.now(), cimgDefaults);
-  const active = resolveActiveProfile(profilesData, args.profile);
+  const active = resolveActiveProfile(profilesData, args.profile, cimgDefaults.profile);
   const mode = requestMode(args);
   const endpoint = buildEndpoint(active.profile.baseURL, mode);
   const previewInputs = await readImageInputs(args.inputPaths);
@@ -715,8 +758,8 @@ function parseResponse(text: string): ImageResponse {
   return parsed as ImageResponse;
 }
 
-function resolveActiveProfile(profiles: ProfilesFile, explicitName?: string): { name: string; profile: Profile } {
-  const name = explicitName?.trim() || cimgConfig(profiles).profile?.trim() || currentProfileName(profiles, "codex");
+function resolveActiveProfile(profiles: ProfilesFile, explicitName?: string, configuredDefault?: string): { name: string; profile: Profile } {
+  const name = explicitName?.trim() || configuredDefault || currentProfileName(profiles, "codex");
   if (!name) {
     throw new Error("profiles.json has no current profile");
   }
@@ -731,18 +774,38 @@ function resolveActiveProfile(profiles: ProfilesFile, explicitName?: string): { 
 }
 
 function printStatus(profiles: ProfilesFile): void {
-  const defaults = resolveCimgDefaults(profiles);
-  const name = defaults.profile ?? currentProfileName(profiles, "codex");
-  const candidate = profileFor(profiles, "codex", name);
-  if (name && !candidate) throw new Error(`invalid profiles.json: profiles.codex.${name} was not found`);
+  const inspection = inspectCimgDefaults(profiles);
+  const issues = [...inspection.issues];
+  const defaults = inspection.defaults;
+  let name = defaults.profile;
+  if (!name) {
+    try {
+      name = currentProfileName(profiles, "codex");
+    } catch (error) {
+      issues.push({ field: "current.codex", message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  let candidate: Profile | undefined;
+  if (name) {
+    try {
+      candidate = profileFor(profiles, "codex", name);
+      if (!candidate) issues.push({ field: "current.codex", message: `invalid profiles.json: profiles.codex.${name} was not found` });
+    } catch (error) {
+      issues.push({ field: "current.codex", message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  printConfigWarnings(issues.filter((issue) => issue.field.startsWith("cimg.")), "cimg config");
+  printConfigWarnings(issues.filter((issue) => !issue.field.startsWith("cimg.")), "ccs config");
   const baseURL = candidate && typeof candidate.baseURL === "string" && candidate.baseURL.trim() ? candidate.baseURL : "-";
   const apiKey = candidate && typeof candidate.apiKey === "string" && candidate.apiKey.trim() ? textGreen("set") : textRed("missing");
   const profileDisplay = defaults.profile ? `${name} (cimg default)` : name ?? "-";
   printCimgValue("profile:", profileDisplay);
   printCimgValue("api:", baseURL === "-" ? textYellow(baseURL) : colorUrl(baseURL));
   printCimgValue("key:", apiKey);
-  printCimgValue("model:", defaults.model);
-  printCimgValue("defaults:", `${defaults.ratio} ${defaults.size} ${defaults.quality}`);
+  printCimgValue("model:", configStatusValue(issues, "cimg.model", defaults.model));
+  printCimgValue("defaults:", ["cimg.ratio", "cimg.size", "cimg.quality"].some((field) => issues.some((issue) => issue.field === field))
+    ? textYellow("using built-in defaults")
+    : `${defaults.ratio} ${defaults.size} ${defaults.quality}`);
   printCimgValue("output:", colorPath(formatHomePath(defaults.outputDir)));
   printCimgValue("log:", colorPath(formatHomePath(cimgRequestsPath())));
   console.log("commands: cimg -p TEXT [-i FILE ...] | config | version|-v | --help");
@@ -855,11 +918,20 @@ export async function runCimgConfig(
   profilesData?: ProfilesFile,
   promptImpl: () => Prompt = createPrompt,
   writeProfilesImpl: typeof writeProfiles = writeProfiles,
+  confirm: () => Promise<boolean> = confirmApply,
 ): Promise<void> {
   const data = profilesData ?? await readProfiles();
-  const availableProfiles = Object.keys(profilesOf(data, "codex"));
-  const currentConfig = cimgConfig(data);
-  const effectiveDefaults = resolveCimgDefaults(data);
+  const inspection = inspectCimgDefaults(data);
+  const currentConfig = inspection.config;
+  const effectiveDefaults = inspection.defaults;
+  const issues = [...inspection.issues];
+  let availableProfiles: string[] = [];
+  try {
+    availableProfiles = Object.keys(profilesOf(data, "codex"));
+  } catch (error) {
+    issues.push({ field: "profiles.codex", message: error instanceof Error ? error.message : String(error) });
+  }
+  printConfigWarnings(issues, "cimg config");
 
   console.log("Configure cimg default settings (press Enter to keep current value):\n");
   if (availableProfiles.length > 0) {
@@ -878,7 +950,7 @@ export async function runCimgConfig(
     const rawProfile = await askOptional(
       prompt,
       "1. default profile (leave empty or '-' to follow current ccs profile)",
-      currentConfig.profile ?? "-",
+      effectiveDefaults.profile ?? "-",
     );
     if (rawProfile && rawProfile !== "-") {
       if (!profileFor(data, "codex", rawProfile)) {
@@ -899,7 +971,7 @@ export async function runCimgConfig(
     const rawRatio = await askOptional(
       prompt,
       `3. default ratio (${Object.keys(CIMG_SIZES).join(" | ")})`,
-      currentConfig.ratio ?? CIMG_DEFAULT_RATIO,
+      effectiveDefaults.ratio,
     );
     if (!isRatio(rawRatio)) {
       throw new Error(`invalid ratio: ${rawRatio}; expected ${Object.keys(CIMG_SIZES).join(" | ")}`);
@@ -925,7 +997,7 @@ export async function runCimgConfig(
     const rawQuality = await askOptional(
       prompt,
       "5. default quality (auto | low | medium | high)",
-      currentConfig.quality ?? CIMG_DEFAULT_QUALITY,
+      effectiveDefaults.quality,
     );
     if (!isQuality(rawQuality)) {
       throw new Error(`invalid quality: ${rawQuality}; expected auto | low | medium | high`);
@@ -956,6 +1028,14 @@ export async function runCimgConfig(
   };
 
   cimgConfig(nextProfilesData);
+  printCimgValue("profile:", nextProfile ?? "follow current ccs profile");
+  printCimgValue("model:", nextModel ?? CIMG_MODEL);
+  printCimgValue("ratio:", nextRatio ?? CIMG_DEFAULT_RATIO);
+  printCimgValue("size:", nextSize ?? CIMG_DEFAULT_SIZES[nextRatio as CimgRatio]);
+  printCimgValue("quality:", nextQuality ?? CIMG_DEFAULT_QUALITY);
+  printCimgValue("output:", colorPath(formatHomePath(nextOutputDir ?? cimgDefaultOutputDir())));
+  printKeyValue("confirm:", "no changes are written unless you type yes");
+  if (!(await confirm())) return;
   await writeProfilesImpl(nextProfilesData, data);
   console.log(`\ncimg configuration saved: ${textGreen(profilesPath())}`);
   printStatus(nextProfilesData);

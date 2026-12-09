@@ -18,7 +18,7 @@ import {
   runCimg,
   runCimgConfig,
 } from "../dist/commands/cimg.js";
-import { captureStdout } from "./helpers/terminal.js";
+import { captureStderr, captureStdout } from "./helpers/terminal.js";
 
 const pngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl9sAAAAASUVORK5CYII=", "base64");
 const profiles = async () => ({
@@ -482,17 +482,31 @@ test("cimg respects configured defaults from profiles.json", () => {
   assert.equal(overridden.quality, "low");
 });
 
-test("cimg rejects invalid configured ratio, size, and quality before confirmation or requests", async () => {
-  for (const [config, field] of [
-    [{ ratio: "wide" }, "ratio"],
-    [{ ratio: "16:9", size: "1024x1024" }, "size"],
-    [{ quality: "ultra" }, "quality"],
-  ]) {
-    await assert.rejects(runCimg(["-p", "scene"], {
-      profiles: async () => ({ ...await profiles(), cimg: config }),
-      confirm: async () => assert.fail("invalid configuration must fail before confirmation"),
-      fetch: async () => assert.fail("invalid configuration must fail before requests"),
-    }), new RegExp(`invalid profiles\\.json: cimg\\.${field}`));
+test("cimg warns and uses built-in defaults for invalid configured image settings", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cimg-invalid-defaults-"));
+  const outputPath = join(directory, "image.png");
+  try {
+    for (const [config, field, expected] of [
+      [{ ratio: "wide" }, "cimg.ratio", ["ratio: 1:1", "size: 1024x1024"]],
+      [{ ratio: "16:9", size: "1024x1024" }, "cimg.size", ["ratio: 16:9", "size: 1792x1008"]],
+      [{ quality: "ultra" }, "cimg.quality", ["quality: auto"]],
+      [{ profile: "missing" }, "cimg.profile", ["profile: test"]],
+    ]) {
+      let confirmed = false;
+      let output;
+      const warnings = await captureStderr(async () => {
+        output = await captureStdout(() => runCimg(["-p", "scene", "-o", outputPath], {
+          profiles: async () => ({ ...await profiles(), cimg: config }),
+          confirm: async () => { confirmed = true; return false; },
+          fetch: async () => assert.fail("invalid configuration must not send a request"),
+        }));
+      });
+      assert.equal(confirmed, true);
+      assert.match(warnings, new RegExp(field));
+      for (const line of expected) assert.match(output, new RegExp(line.replace(": ", ":\\s+")));
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -527,6 +541,7 @@ test("cimg config interactive setup updates cimg defaults in profiles.json", asy
     async (next) => {
       savedProfiles = next;
     },
+    async () => true,
   ));
 
   assert.match(output, /cimg configuration saved/);

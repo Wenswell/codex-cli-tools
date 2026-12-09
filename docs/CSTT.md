@@ -6,9 +6,12 @@
 Run `cstt config` to store the Groq API key and default model, language, and
 prompt in the private `~/.config/codex-tools/profiles.json` file.
 
-`cstt` validates its own section before sending a request. Other sections remain
-independent; configuration edits preserve their original values. See
-[configuration errors](./CCS.md#configuration-errors) for shared file behavior.
+Invalid saved model, language, or prompt values produce a warning; model and
+language use their built-in defaults for that command, and an invalid prompt is
+omitted. A missing or invalid API key fails only the transcription that needs
+it. `cstt config` previews repairs and writes only after exact `yes`; unrelated
+sections remain independent. See [configuration errors](./CCS.md#configuration-errors)
+for shared file behavior.
 
 `cstt config` prompts for the API key, Whisper model, default language, and
 default prompt. Press Enter to keep an existing value. Enter `-` for the prompt

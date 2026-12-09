@@ -682,12 +682,10 @@ function inspectProfileGroup(profiles, platform) {
     }
     return group;
 }
-function reportProfileErrors(groups, fail = true) {
+function reportProfileErrors(groups) {
     const errors = new Set(groups.flatMap((group) => group.errors));
     for (const error of errors)
-        console.error(`${textRed("ccs:")} ${error}`);
-    if (fail && errors.size > 0)
-        process.exitCode = 1;
+        console.error(`${textYellow("warning:")} ${error}`);
 }
 function profilePlatforms(profiles, name) {
     const matches = [];
@@ -847,7 +845,7 @@ async function removeProfile() {
     if (!isInteractive()) {
         throw new Error("ccs remove requires an interactive terminal");
     }
-    reportProfileErrors(groups, false);
+    reportProfileErrors(groups);
     const { value: name, tab } = await selectTabs("Remove which profile?", groups.map((group) => ({
         label: colorPlatform(group.platform),
         choices: group.entries.map(({ name, profile, error }) => ({
@@ -947,7 +945,7 @@ async function useProfile(profiles, requestedName) {
     const previous = groups[0].entries
         .filter(({ name, profile }) => profile?.apiKey && groups[0].current !== name)
         .map(({ name }) => name).sort((left, right) => lastActive(right) - lastActive(left))[0];
-    reportProfileErrors(groups, false);
+    reportProfileErrors(groups);
     const { value: name, tab } = await selectTabs("Switch to which profile?", groups.map((group) => ({
         label: colorPlatform(group.platform),
         choices: group.entries.map(({ name, profile, error }) => ({
@@ -1005,9 +1003,8 @@ async function printStatus() {
             ].join("  "), 11);
         }
         catch (error) {
-            printKeyValue(colorPlatform(platform, ":"), textRed("invalid"), 11);
-            console.error(`${textRed("ccs:")} ${configErrorMessage(error)}`);
-            process.exitCode = 1;
+            printKeyValue(colorPlatform(platform, ":"), textYellow("invalid"), 11);
+            console.error(`${textYellow("warning:")} ${configErrorMessage(error)}`);
         }
     }
     printKeyValue("host:", colorHost(formatSystemLabel()), 11);

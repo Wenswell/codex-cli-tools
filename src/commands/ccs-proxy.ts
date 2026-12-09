@@ -1016,12 +1016,27 @@ function buildProfileOrder(profiles: ProfilesFile): string[] {
   return current ? [current] : [];
 }
 
+const warnedProxyRoutes = new Set<ProxyRouteName>();
+
 function resolveProxyUpstream(profiles: ProfilesFile, requestedProfile?: string, requestPath?: string, requestKind?: ProxyRequestKind): ProxyUpstream {
   const platform = proxyRequestPlatform(requestPath);
   const route = platform !== "codex" ? undefined
     : requestKind === REQUEST_KIND_CONTEXT_COMPACTION ? "compact"
       : requestPath && isProxySearchPath(requestPath) ? "search" : undefined;
-  const routeConfig = !requestedProfile && route ? proxyRouteConfig(profiles, route) : undefined;
+  let routeConfig: ProxyRouteConfig | undefined;
+  if (!requestedProfile && route) {
+    try {
+      routeConfig = proxyRouteConfig(profiles, route);
+      warnedProxyRoutes.delete(route);
+    } catch (error) {
+      routeConfig = { enabled: false };
+      if (!warnedProxyRoutes.has(route)) {
+        warnedProxyRoutes.add(route);
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`${textYellow("warning:")} ${message.replace(/^invalid profiles\.json: /, "profiles.json: ")}; using the current profile for ${route}; run ccs proxy ${route} to repair`);
+      }
+    }
+  }
   const routeProfile = routeConfig?.enabled ? routeConfig.profile : undefined;
   const name = requestedProfile || routeProfile || currentProfileName(profiles, platform);
   if (!name) {
@@ -3309,7 +3324,6 @@ async function renderProxyStatusLines(options: ProxyOptions): Promise<string[]> 
   } catch (error) {
     configError = error instanceof Error ? error.message : String(error);
   }
-  process.exitCode = configError ? 1 : 0;
   const runtime = options.watch || configError
     ? await readProxyRuntime(options)
     : await ensureProxyRunning(options);
@@ -3321,7 +3335,7 @@ async function renderProxyStatusLines(options: ProxyOptions): Promise<string[]> 
     ? []
     : await resolveProxyHistoryRecords(options.stateRoot, metrics, historyCount, options.historyCount !== undefined);
   const lines = buildProxyStatusLines(new Date(), state, profileOrder, runtime, options, historyRecords);
-  if (configError) lines.splice(1, 0, `config: ${textRed(configError)}`);
+  if (configError) lines.splice(1, 0, `${textYellow("warning:")} ${configError}`);
   return lines;
 }
 
@@ -4270,10 +4284,19 @@ function printProxyStatusRetry(value: ProxyStatusRetry): void {
   printKeyValue("backoff_max:", `${value.backoff_max_ms}ms`, 15);
 }
 
-function printProxyRouteStatus(profiles: ProfilesFile, route: ProxyRouteName): void {
-  const config = proxyRouteConfig(profiles, route);
+function printProxyRouteStatus(profiles: ProfilesFile, route: ProxyRouteName): ProxyRouteConfig | undefined {
+  let config: ProxyRouteConfig;
+  try {
+    config = proxyRouteConfig(profiles, route);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    printKeyValue(`${route}:`, textYellow("invalid"), 8);
+    printKeyValue("warning:", `${message.replace(/^invalid profiles\.json: /, "profiles.json: ")}; run ccs proxy ${route}`, 8);
+    return undefined;
+  }
   printKeyValue(`${route}:`, config.enabled ? textGreen("up") : textDim("down"), 8);
   printKeyValue("profile:", config.profile ? colorName(config.profile) : textDim("none"), 8);
+  return config;
 }
 
 function assertRouteProfile(profiles: ProfilesFile, name: string, route: ProxyRouteName): void {
@@ -4313,30 +4336,36 @@ function proxyRouteProfileIssue(profiles: ProfilesFile, name: string, route: Pro
 
 async function runProxyRouteCommand(route: ProxyRouteName): Promise<void> {
   const profiles = await readProfiles();
-  printProxyRouteStatus(profiles, route);
+  const current = printProxyRouteStatus(profiles, route);
   if (!isInteractive()) {
     printKeyValue("note:", "run in an interactive terminal to change", 8);
     return;
   }
-  const current = proxyRouteConfig(profiles, route);
   const purpose = route === "search" ? "/alpha/search requests"
     : "compaction requests";
+  let profileNames: string[] = [];
+  try {
+    profileNames = Object.keys(profilesOf(profiles, "codex"));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    printKeyValue("warning:", `${message}; only ${purpose} can be turned off`, 8);
+  }
   const choice = await select<string | null>(`Route ${purpose} to`, [
     { value: null, label: "off", hint: `use the current profile for ${purpose}` },
-    ...Object.keys(profilesOf(profiles, "codex")).map((name) => ({
+    ...profileNames.map((name) => ({
       value: name,
       label: name,
       hint: proxyRouteProfileIssue(profiles, name, route) ? "invalid" : profileFor(profiles, "codex", name)!.baseURL,
       disabled: proxyRouteProfileIssue(profiles, name, route),
     })),
-  ], { default: current.enabled ? current.profile ?? null : null });
-  const next: ProxyRouteConfig = choice === null ? { ...current, enabled: false } : { enabled: true, profile: choice };
-  if (next.enabled === current.enabled && next.profile === current.profile) {
+  ], { default: current?.enabled ? current.profile ?? null : null });
+  const next: ProxyRouteConfig = choice === null ? { enabled: false } : { enabled: true, profile: choice };
+  if (current && next.enabled === current.enabled && next.profile === current.profile) {
     printKeyValue("result:", "no changes", 8);
     return;
   }
-  printProxyChange(`${route}:`, current.enabled ? "up" : "down", next.enabled ? "up" : "down", 8);
-  printProxyChange("profile:", current.profile ?? "none", next.profile ?? "none", 8);
+  printProxyChange(`${route}:`, current ? current.enabled ? "up" : "down" : "invalid", next.enabled ? "up" : "down", 8);
+  printProxyChange("profile:", current?.profile ?? (current ? "none" : "invalid"), next.profile ?? "none", 8);
   printKeyValue("note:", "no changes are written unless you type yes", 8);
   if (!(await confirmApply())) return;
   await applyProxyRouteConfig(profiles, next, route);

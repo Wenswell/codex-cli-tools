@@ -79,6 +79,23 @@ export async function captureStdout(run, options = {}) {
   );
 }
 
+export async function captureStderr(run) {
+  const originalWrite = process.stderr.write;
+  let output = "";
+  process.stderr.write = (chunk, encoding, callback) => {
+    output += Buffer.isBuffer(chunk) ? chunk.toString(typeof encoding === "string" ? encoding : "utf8") : String(chunk);
+    if (typeof encoding === "function") encoding();
+    if (typeof callback === "function") callback();
+    return true;
+  };
+  try {
+    await run();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  return output;
+}
+
 function execNode(args, options = {}) {
   return new Promise((resolve, reject) => {
     execFile(

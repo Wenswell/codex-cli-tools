@@ -23,14 +23,15 @@ Profile config lives at:
 
 ### Configuration errors
 
-Commands validate the configuration they consume: the selected platform and
-profile, image settings, speech settings, or the matched proxy route. An invalid
-`cstt` section affects speech transcription; other commands can use their valid
-configuration. Errors identify the file and field without printing credentials.
+Commands validate only the configuration needed by their operation. Invalid
+optional defaults produce a warning and use a built-in value for that invocation
+when the meaning is clear. Invalid required data fails only the operation that
+needs it, with its original diagnostic. Proxy request failures stay within that
+request.
 
-Status and lists retain valid results, mark invalid entries, and exit with status
-`1` when their displayed data is partly invalid. Invalid entries are disabled in
-selection lists. An explicitly selected valid profile remains usable.
+Status and lists retain valid results, mark invalid entries, and exit
+successfully when they can still provide useful output. Invalid entries are
+disabled in selection lists. An explicitly selected valid profile remains usable.
 
 Module edits preserve all unrelated fields and values, including unknown or
 invalid settings. Before writing, they validate the edited target and recheck
@@ -38,9 +39,11 @@ that configuration values have not changed during editing; writes are atomic,
 use `0600`, and are read back for verification. `ccs config` changes to the shared
 file and `ccs sync` validate the complete target document before applying changes.
 
-Malformed JSON or a non-object root prevents operations that need the document
+Malformed JSON or a non-object root fails only commands that need the document
 and preserves the original file. `help`, `version`, and existing proxy runtime
-information remain available. Correcting a field takes effect on its next read.
+information remain available; proxy status reports the configuration warning
+without hiding runtime state. Editors preview repairs and write only after exact
+`yes`. Correcting a field takes effect on its next read.
 
 ### Status and commands
 

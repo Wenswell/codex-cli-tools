@@ -44,13 +44,18 @@ in the command-specific specifications.
 
 - Shared configuration readers validate JSON syntax and root shape. Consumers
   validate only the sections, platforms, and records required by their operation.
-- Contain configuration failures to the dependent operation or request. Preserve
-  independently valid results, existing files, running services, and other active
-  requests. Report the affected file and field with a useful correction, keeping
-  credentials private.
+- Reserve ERROR and a non-zero exit status for an operation that cannot complete.
+  Report invalid optional settings as WARN and use a built-in value for that
+  invocation only when its meaning is clear. Keep required-value failures within
+  the operation that needs the value; each proxy request owns its own failure.
+- Preserve independently valid results, existing files, running services, and
+  other active requests. Report the affected file and field with a useful repair
+  command, keeping credentials private. Editors preview repairs and write only
+  after exact `yes`; normal reads never repair files.
 - Module edits preserve unrelated configuration fields and values. Validate the
   intended target before applying changes; whole-file imports validate the whole
-  target. Malformed required data remains an explicit error for its consumers.
+  target. Malformed required data remains an explicit error only for consumers
+  that need it.
 - Async service callbacks own terminal rejection handling. Complete responses
   and request accounting before error-event logging; report logging failures
   through the runtime's stderr. One-shot failures return a non-zero exit code.

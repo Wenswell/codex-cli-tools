@@ -3,6 +3,37 @@ import { parseJsonObject, stringifyJson } from "./json.js";
 import { profilesPath } from "./paths.js";
 // Client applications whose provider settings ccs manages. A profile belongs to one platform.
 export const PLATFORMS = ["codex", "claude"];
+// Status and repair flows can retain valid fields while reporting damaged siblings.
+export function inspectConfig(file, section, validate) {
+    const config = {};
+    const issues = [];
+    const value = file[section];
+    if (value === undefined)
+        return { config, issues };
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return {
+            config,
+            issues: [{ field: section, message: `invalid profiles.json: ${section} must be an object` }],
+        };
+    }
+    for (const [key, item] of Object.entries(value)) {
+        try {
+            Object.assign(config, validate({ [section]: { [key]: item } }));
+        }
+        catch (error) {
+            let message = error instanceof Error ? error.message : String(error);
+            const unknownKeyPrefix = `invalid profiles.json: ${section} has unknown key: `;
+            if (message.startsWith(unknownKeyPrefix)) {
+                message = `invalid profiles.json: ${section}.${message.slice(unknownKeyPrefix.length)} is an unknown key`;
+            }
+            issues.push({
+                field: `${section}.${key}`,
+                message,
+            });
+        }
+    }
+    return { config, issues };
+}
 export function assertProfile(value, name) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
         throw new Error(`profile ${name} is invalid`);
@@ -112,6 +143,7 @@ export function validateProfiles(file, label = "profiles.json") {
         proxyRouteConfig(file, "compact");
         cimgConfig(file);
         cttsConfig(file);
+        assertCttsDefaultReference(file.ctts);
         csttConfig(file);
     }
     catch (error) {
@@ -191,6 +223,11 @@ function assertCttsConfig(value) {
             ids.add(id);
         }
     }
+}
+function assertCttsDefaultReference(value) {
+    if (value === undefined)
+        return;
+    const config = value;
     if (config.defaultReference !== undefined
         && (!config.references || !Object.hasOwn(config.references, config.defaultReference))) {
         throw new Error("invalid profiles.json: ctts.defaultReference must name a configured reference");
