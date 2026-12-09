@@ -8,6 +8,7 @@ import { colorPath, colorUrl, configStatusValue, formatError, printConfigWarning
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath } from "../lib/paths.js";
 import { csttConfig, inspectConfig, readProfiles, writeProfiles, type CsttConfig, type ConfigIssue, type ProfilesFile } from "../lib/profiles.js";
+import { runLogCommand } from "./log.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { maskSecret, padVisibleRight, textDim, textGreen, textRed, textYellow } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -133,6 +134,17 @@ export async function runCstt(argv: string[], overrides: Partial<CsttDependencie
   const dependencies = { ...defaultDependencies, ...overrides };
   if (argv.length === 0) {
     printStatus(await dependencies.profiles());
+    return;
+  }
+  if (argv[0] === "log") {
+    await runLogCommand({
+      tool: "cstt",
+      argv: argv.slice(1),
+      paths: { historyPath: csttRequestsPath(), rawDirectory: join(codexToolsCacheDir(), "cstt", "raw") },
+      now: dependencies.now,
+      confirm: () => dependencies.confirm("Clean logs?", false),
+      printValue: printCsttValue,
+    });
     return;
   }
   if (argv[0] === "config") {
@@ -621,7 +633,7 @@ function printStatus(profiles: ProfilesFile): void {
   printCsttValue("language:", configStatusValue(inspection.issues, "cstt.language", config.language));
   printCsttValue("prompt:", config.prompt ?? "none");
   printCsttValue("log:", colorPath(formatHomePath(csttRequestsPath())));
-  console.log("commands: cstt FILE [-o TEXT_FILE] [-t] | config | version|-v | --help");
+  console.log("commands: cstt FILE [-o TEXT_FILE] [-t] | config | log | version|-v | --help");
 }
 
 function printPreview(audio: AudioInput, args: CsttArgs, outputPath: string | undefined): void {
@@ -653,6 +665,7 @@ function printHelp(): void {
     "Usage:",
     "  cstt FILE [-o FILE] [-t] [OPTIONS]         # transcribe an audio file",
     "  cstt config                               # configure API key and defaults",
+    "  cstt log [clean]                          # show or clean request logs",
     "  cstt version | -v                         # print package version",
     "  cstt help | -h | --help                  # show this help",
     "",
@@ -677,7 +690,9 @@ async function confirmCstt(action: string, stdoutMode: boolean): Promise<boolean
   const output = stdoutMode ? process.stderr : process.stdout;
   const interactive = Boolean(process.stdin.isTTY && (stdoutMode ? process.stderr.isTTY : process.stdout.isTTY));
   if (!interactive) {
-    const message = "not transcribed. Re-run in an interactive terminal and type yes to continue.";
+    const message = action === "Transcribe audio?"
+      ? "not transcribed. Re-run in an interactive terminal and type yes to continue."
+      : "no files changed. Re-run in an interactive terminal and type yes to continue.";
     (stdoutMode ? console.error : console.log)(textDim(message));
     return false;
   }

@@ -8,6 +8,7 @@ import { colorPath, colorUrl, configStatusValue, formatError, printConfigWarning
 import { isInteractive, input, select } from "../lib/prompt.js";
 import { codexToolsCacheDir, codexToolsConfigDir, formatHomePath, homeDir } from "../lib/paths.js";
 import { cttsConfig, inspectConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
+import { runLogCommand } from "./log.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { maskSecret, textDim, textGreen, textRed, textYellow } from "../lib/text.js";
 import { printToolVersionIfRequested } from "../lib/version.js";
@@ -40,6 +41,17 @@ export async function runCtts(argv, overrides = {}) {
     const dependencies = { ...defaultDependencies, ...overrides };
     if (argv.length === 0) {
         printStatus(await dependencies.profiles());
+        return;
+    }
+    if (argv[0] === "log") {
+        await runLogCommand({
+            tool: "ctts",
+            argv: argv.slice(1),
+            paths: { historyPath: cttsRequestsPath(), rawDirectory: join(codexToolsCacheDir(), "ctts", "raw") },
+            now: dependencies.now,
+            confirm: () => dependencies.confirm("Clean logs?"),
+            printValue: printKeyValue,
+        });
         return;
     }
     if (argv[0] === "config") {
@@ -634,7 +646,7 @@ function printStatus(profiles) {
     const refs = Object.entries(config.references);
     printKeyValue("references:", refs.length ? refs.map(([name, id]) => `${name}=${id}`).join(", ") : "none");
     printKeyValue("log:", colorPath(formatHomePath(cttsRequestsPath())));
-    console.log("commands: ctts -t TEXT [-r NAME|ID] [-o FILE] [--speed RATE] [--volume DB] | config | reference | version|-v | --help");
+    console.log("commands: ctts -t TEXT [-r NAME|ID] [-o FILE] [--speed RATE] [--volume DB] | config | reference | log | version|-v | --help");
 }
 function printPreview(config, args, reference) {
     printKeyValue("endpoint:", colorUrl(config.endpoint));
@@ -654,6 +666,7 @@ function printHelp() {
         "  ctts -t TEXT [-r NAME|ID] [-o FILE] [--speed RATE] [--volume DB] # preview and generate one MP3",
         "  ctts config                                                 # configure API, key, model, and default reference",
         "  ctts reference                                             # interactively manage named references",
+        "  ctts log [clean]                                           # show or clean request logs",
         "  ctts version | -v                                           # print package version",
         "  ctts help | -h | --help                                     # show this help",
         "",

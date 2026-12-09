@@ -73,3 +73,11 @@ error with the same details. Directories use mode `0700` and
 files use mode `0600`. Raw diagnostic files remain with each request ID. Status
 and request previews show the JSONL path; completion and failure show the raw
 directory.
+
+Run `ctts log` to view request JSONL and raw diagnostic storage. `ctts log clean`
+offers fixed policies for records older than 7 or 30 days, keeping the newest
+records within 50 MiB, or clearing all logs. It previews request, event, file,
+and byte counts before asking for exact `yes`. Cleanup keeps each request's
+events and raw directory together; age uses the newest event or diagnostic file
+for each request. Without a terminal it writes nothing. Generated MP3 files are
+outputs and are not part of log cleanup.

@@ -78,3 +78,11 @@ transport errors plus a `detail` string with the original stack, system codes,
 and nested causes. Retried transport errors retain the original `cause`, and
 terminal failures show these details on stderr. Directories use mode `0700`,
 files use mode `0600`, and raw records remain with each request ID.
+
+Run `cstt log` to view request JSONL and raw diagnostic storage. `cstt log clean`
+offers fixed policies for records older than 7 or 30 days, keeping the newest
+records within 50 MiB, or clearing all logs. It previews request, event, file,
+and byte counts before asking for exact `yes`. Cleanup keeps each request's
+events and raw directory together; age uses the newest event or diagnostic file
+for each request. Without a terminal it writes nothing. Transcript and audio
+input files are outside log cleanup.

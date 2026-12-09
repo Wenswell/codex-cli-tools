@@ -33,6 +33,12 @@ Each runtime record should include:
 
 Runtime records store normalized facts by default. Modules that handle prompts, responses, API keys, environment files, local network connection snapshots, domains, IPs, process names, rules, node routes, or other sensitive payloads should document the raw boundary and keep those payloads in explicit debug surfaces.
 
+Commands that retain raw request diagnostics should expose storage usage and
+cleanup for the owning request log. Cleanup groups JSONL events and raw files by
+request ID, previews the affected records and bytes, and requires exact `yes`.
+Fixed age and total-size policies remove oldest complete requests; output files
+remain outside runtime log cleanup.
+
 Large raw payloads should use content-addressed archives:
 
 - Keep state and history compact unless a raw debug mode is enabled.
