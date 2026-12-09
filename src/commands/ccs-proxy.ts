@@ -53,7 +53,7 @@ type ProxyUpstream = {
 class ProxyProfileSelectionError extends Error { }
 
 type ProxyState = {
-  state_schema_version: 5;
+  state_schema_version: 6;
   installed_at: string;
   codex_config_path: string;
   provider_name: string;
@@ -94,7 +94,7 @@ type ProxyStatusCounts = Record<string, number>;
 type ProxyRequestKind = "normal" | "context_compaction";
 type ProxyProtocolConversion = "responses_to_chat";
 type ProxyRequestRecord = {
-  schema_version: 9;
+  schema_version: 10;
   id: string;
   started_at: string;
   completed_at: string | null;
@@ -325,8 +325,8 @@ export const CCS_PROXY_PROFILE_HEADER = "x-ccs-profile";
 const SEARCH_PROXY_PATHS = new Set(["/alpha/search", "/v1/alpha/search"]);
 // Claude Code Messages API paths, including /v1/messages/count_tokens.
 const CLAUDE_PROXY_PATH = /^\/v1\/messages(?:\/|$)/;
-const PROXY_HEALTH_PROTOCOL = 9;
-const PROXY_STATE_SCHEMA_VERSION = 5;
+const PROXY_HEALTH_PROTOCOL = 10;
+const PROXY_STATE_SCHEMA_VERSION = 6;
 const PROXY_STATE_FILE = "proxy.json";
 const PROXY_DEFAULT_STATUS_RETRY_STATUSES = [429, 503, 520];
 const PROXY_DEFAULT_STATUS_RETRY: ProxyStatusRetry = {
@@ -352,7 +352,7 @@ const PROXY_REQUEST_LOG_MAX_BYTES = 64 * 1024 * 1024;
 const PROXY_EVENT_LOG_MAX_BYTES = 16 * 1024 * 1024;
 const PROXY_RUNTIME_LOG_MAX_BYTES = 16 * 1024 * 1024;
 const PROXY_RUNTIME_LOG_TRIM_BYTES = 12 * 1024 * 1024;
-const PROXY_REQUEST_SCHEMA_VERSION = 9;
+const PROXY_REQUEST_SCHEMA_VERSION = 10;
 const proxyConversionFailures = new WeakMap<Response, { stage: ConversionFailureStage; message: string }>();
 const PROXY_RESPONSE_INSPECTION_LIMIT_BYTES = 1024 * 1024;
 const PROXY_TIMER_MAX_MS = 2_147_483_647;
@@ -622,9 +622,9 @@ function startCaptureRequest(
     if (task.sessionId ? task.sessionId !== sessionId : !isSessionCreatedSince(sessionId, Date.parse(task.startedAt))) return null;
     task.sessionId = sessionId;
   } else if (task.scope === "session") {
-    if (!sessionId || !sessionId.startsWith(task.target ?? "")) return null;
+    if (!sessionId || !sessionId.endsWith(task.target ?? "")) return null;
     if (task.sessionId && task.sessionId !== sessionId) {
-      task.error = "capture target is ambiguous; use a longer session prefix";
+      task.error = "capture target is ambiguous; capture all sessions instead";
       return null;
     }
     task.sessionId = sessionId;
@@ -2071,8 +2071,9 @@ function findJsonStringField(value: unknown, field: string): string | null {
   return null;
 }
 
+// UUIDv7 prefixes encode time; use the random tail for compact session keys.
 function shortSessionId(value: string): string {
-  return value.length <= 10 ? value : value.slice(0, 8);
+  return value.length <= 8 ? value : value.slice(-8);
 }
 
 async function forwardRequest(
@@ -4493,7 +4494,7 @@ function formatCaptureTarget(task: NonNullable<ProxyCaptureStatus["task"]>): str
 
 function formatCaptureSession(task: NonNullable<ProxyCaptureStatus["task"]>): string {
   if (task.scope === "all") return textDim("any");
-  if (task.sessionId) return task.sessionId;
+  if (task.sessionId) return shortSessionId(task.sessionId);
   return textDim(task.scope === "new" ? "waiting for a new session" : "waiting for the next request");
 }
 
@@ -4577,7 +4578,7 @@ async function watchProxyCapture(options: ProxyOptions, state: ProxyState, start
   printKeyValue("capture:", result, 10);
   printKeyValue("target:", formatCaptureTarget(task), 10);
   if (task.scope === "all") printKeyValue("sessions:", String(summary.sessionIds.length), 10);
-  else printKeyValue("session:", summary.sessionIds[0] ?? textDim("none"), 10);
+  else printKeyValue("session:", summary.sessionIds[0] ? shortSessionId(summary.sessionIds[0]) : textDim("none"), 10);
   printKeyValue("progress:", `${captured}/${task.requested}`, 10);
   printKeyValue("directory:", colorPath(formatProxyFilePath(directory)), 10);
   if (outcome === "detached") {

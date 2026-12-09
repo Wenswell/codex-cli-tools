@@ -42,8 +42,8 @@ export const CCS_PROXY_PROFILE_HEADER = "x-ccs-profile";
 const SEARCH_PROXY_PATHS = new Set(["/alpha/search", "/v1/alpha/search"]);
 // Claude Code Messages API paths, including /v1/messages/count_tokens.
 const CLAUDE_PROXY_PATH = /^\/v1\/messages(?:\/|$)/;
-const PROXY_HEALTH_PROTOCOL = 9;
-const PROXY_STATE_SCHEMA_VERSION = 5;
+const PROXY_HEALTH_PROTOCOL = 10;
+const PROXY_STATE_SCHEMA_VERSION = 6;
 const PROXY_STATE_FILE = "proxy.json";
 const PROXY_DEFAULT_STATUS_RETRY_STATUSES = [429, 503, 520];
 const PROXY_DEFAULT_STATUS_RETRY = {
@@ -69,7 +69,7 @@ const PROXY_REQUEST_LOG_MAX_BYTES = 64 * 1024 * 1024;
 const PROXY_EVENT_LOG_MAX_BYTES = 16 * 1024 * 1024;
 const PROXY_RUNTIME_LOG_MAX_BYTES = 16 * 1024 * 1024;
 const PROXY_RUNTIME_LOG_TRIM_BYTES = 12 * 1024 * 1024;
-const PROXY_REQUEST_SCHEMA_VERSION = 9;
+const PROXY_REQUEST_SCHEMA_VERSION = 10;
 const proxyConversionFailures = new WeakMap();
 const PROXY_RESPONSE_INSPECTION_LIMIT_BYTES = 1024 * 1024;
 const PROXY_TIMER_MAX_MS = 2_147_483_647;
@@ -305,10 +305,10 @@ function startCaptureRequest(task, sessionId, requestId, method, url, requestHea
         task.sessionId = sessionId;
     }
     else if (task.scope === "session") {
-        if (!sessionId || !sessionId.startsWith(task.target ?? ""))
+        if (!sessionId || !sessionId.endsWith(task.target ?? ""))
             return null;
         if (task.sessionId && task.sessionId !== sessionId) {
-            task.error = "capture target is ambiguous; use a longer session prefix";
+            task.error = "capture target is ambiguous; capture all sessions instead";
             return null;
         }
         task.sessionId = sessionId;
@@ -1585,8 +1585,9 @@ function findJsonStringField(value, field) {
     }
     return null;
 }
+// UUIDv7 prefixes encode time; use the random tail for compact session keys.
 function shortSessionId(value) {
-    return value.length <= 10 ? value : value.slice(0, 8);
+    return value.length <= 8 ? value : value.slice(-8);
 }
 async function forwardRequest(request, upstream, body, signal) {
     const requestUrl = new URL(request.url || "/", "http://localhost");
@@ -3727,7 +3728,7 @@ function formatCaptureSession(task) {
     if (task.scope === "all")
         return textDim("any");
     if (task.sessionId)
-        return task.sessionId;
+        return shortSessionId(task.sessionId);
     return textDim(task.scope === "new" ? "waiting for a new session" : "waiting for the next request");
 }
 function proxyCaptureFrame(status) {
@@ -3817,7 +3818,7 @@ async function watchProxyCapture(options, state, started) {
     if (task.scope === "all")
         printKeyValue("sessions:", String(summary.sessionIds.length), 10);
     else
-        printKeyValue("session:", summary.sessionIds[0] ?? textDim("none"), 10);
+        printKeyValue("session:", summary.sessionIds[0] ? shortSessionId(summary.sessionIds[0]) : textDim("none"), 10);
     printKeyValue("progress:", `${captured}/${task.requested}`, 10);
     printKeyValue("directory:", colorPath(formatProxyFilePath(directory)), 10);
     if (outcome === "detached") {

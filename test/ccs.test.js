@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,6 +157,82 @@ test("ccs proxy contains configuration failures to their requests and recovers w
     assert.ok(state.metrics.recent_requests.some((entry) => entry.status === 200));
   } finally {
     releasePending?.();
+    await shutdownProxyRuntime(options).catch(() => null);
+    await closeServer(server);
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ccs proxy uses UUIDv7 random tails for compact session keys and capture matching", async () => {
+  const sessionIds = [
+    "018bcfe5-1234-7abc-8def-111111112222",
+    "018bcfe5-5678-7def-8abc-333333334444",
+  ];
+  const { server, baseUrl } = await startJsonServer((_request, response) => {
+    response.end(JSON.stringify({ ok: true }));
+  });
+  const home = await writeProfiles({
+    current: { codex: "good" },
+    profiles: { codex: { good: { baseURL: baseUrl, apiKey: "proxy-key" } } },
+  });
+  const stateRoot = join(home, ".cache", "codex-tools", "proxy");
+  const proxyPort = await reservePort();
+  const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+  const options = { codexConfigPath: join(home, ".codex", "config.toml"), listenHost: "127.0.0.1", listenPort: proxyPort, stateRoot };
+  const env = { XDG_CACHE_HOME: join(home, ".cache"), CCS_PROXY_STATE_ROOT: stateRoot, CCS_PROXY_LISTEN_PORT: String(proxyPort) };
+  const sendRequest = async (sessionId) => {
+    const response = await fetch(`${proxyUrl}/normal`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+  };
+  try {
+    await writeProxyStateForRunTest(home, stateRoot, proxyPort);
+    await runCcs(["dist/bin/ccs.js", "proxy"], home, env);
+    await sendRequest(sessionIds[0]);
+    await sendRequest(sessionIds[1]);
+
+    let state;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      state = JSON.parse(await readFile(join(stateRoot, "proxy.json"), "utf8"));
+      if (state.metrics.recent_requests.length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(
+      new Set(state.metrics.recent_requests.slice(0, 2).map((record) => record.session)),
+      new Set(sessionIds.map((sessionId) => sessionId.slice(-8))),
+    );
+    const status = await runCcs(["dist/bin/ccs.js", "proxy", "--history", "2"], home, env);
+    for (const sessionId of sessionIds) assert.match(status, new RegExp(sessionId.slice(-8)));
+
+    const target = sessionIds[0].slice(-8);
+    const armed = await fetch(`${proxyUrl}/__codex_proxy/capture`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scope: "session", target, count: 1 }),
+    });
+    assert.equal(armed.status, 201);
+    const capture = await armed.json();
+    await sendRequest(sessionIds[1]);
+    const pendingResponse = await fetch(`${proxyUrl}/__codex_proxy/capture`);
+    const pending = await pendingResponse.json();
+    assert.equal(pending.task.captured, 0);
+    assert.equal(pending.task.sessionId, null);
+
+    await sendRequest(sessionIds[0]);
+    let metadataFiles = [];
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      metadataFiles = (await readdir(capture.directory)).filter((file) => file.endsWith(".json"));
+      if (metadataFiles.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(metadataFiles.length, 1);
+    const metadata = JSON.parse(await readFile(join(capture.directory, metadataFiles[0]), "utf8"));
+    assert.equal(metadata.session_id, sessionIds[0]);
+  } finally {
     await shutdownProxyRuntime(options).catch(() => null);
     await closeServer(server);
     await rm(home, { recursive: true, force: true });
@@ -1373,7 +1449,7 @@ async function writeProfiles(profiles) {
 async function writeProxyStateForRunTest(home, stateRoot, proxyPort) {
   await mkdir(stateRoot, { recursive: true });
   await writeFile(join(stateRoot, "proxy.json"), JSON.stringify({
-    state_schema_version: 5,
+    state_schema_version: 6,
     installed_at: "2026-01-01T00:00:00.000Z",
     codex_config_path: join(home, ".codex", "config.toml"),
     provider_name: "codex",
