@@ -30,6 +30,7 @@ This directory owns detailed operation guides and implementation contracts.
 
 ## Active plans
 
+- [CLI interaction components](./plans/CLI_INTERACTION.md): shared input, selection, platform tabs, confirmation, cancellation, and migration scope.
 - [CCS sync field selection](./plans/CCS_SYNC.md): selection rules, field previews, client activation, and acceptance criteria.
 
 ## Ownership

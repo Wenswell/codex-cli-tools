@@ -5,6 +5,9 @@ in the command-specific specifications.
 
 ## CLI Design
 
+The [interaction component plan](./plans/CLI_INTERACTION.md) defines the proposed
+unification and migration of the CLI's interactive controls.
+
 - Keep command surfaces small. Prefer one obvious command and remove replaced
   behavior instead of retaining aliases or compatibility modes.
 - New public tools expose useful no-argument behavior, dedicated `help`, `-h`,
