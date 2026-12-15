@@ -425,6 +425,36 @@ export async function readProxyState(stateRoot: string = process.env.CCS_PROXY_S
   return raw ? normalizeProxyState(raw as ProxyState) : null;
 }
 
+export type ProxyProfileStatus = {
+  status: number | null;
+  outcome: "ok" | "error" | "cancelled";
+  completedAt: string;
+  succeededAt: string | null;
+};
+
+export async function readProxyProfileStatuses(stateRoot: string): Promise<Record<Platform, Map<string, ProxyProfileStatus>>> {
+  const profiles: Record<Platform, Map<string, ProxyProfileStatus>> = { codex: new Map(), claude: new Map() };
+  const state = await readProxyState(stateRoot);
+  for (const request of state?.metrics.recent_requests ?? []) {
+    if (!request.upstream || !request.completed_at) continue;
+    const entries = profiles[proxyRequestPlatform(request.path)];
+    const succeeded = request.final_action === "passed"
+      && request.status !== null && request.status >= 200 && request.status < 300;
+    let entry = entries.get(request.upstream);
+    if (!entry) {
+      entry = {
+        status: request.status,
+        outcome: succeeded ? "ok" : request.final_action === "client_aborted" ? "cancelled" : "error",
+        completedAt: request.completed_at,
+        succeededAt: succeeded ? request.completed_at : null,
+      };
+      entries.set(request.upstream, entry);
+    }
+    if (succeeded && entry.succeededAt === null) entry.succeededAt = request.completed_at;
+  }
+  return profiles;
+}
+
 export async function proxyStateExists(stateRoot: string = process.env.CCS_PROXY_STATE_ROOT || path.join(codexToolsCacheDir(), "proxy")): Promise<boolean> {
   return (await readRawProxyState(stateRoot)) !== null;
 }

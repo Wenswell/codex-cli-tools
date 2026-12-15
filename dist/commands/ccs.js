@@ -16,7 +16,7 @@ import { setUsageCommand } from "../lib/usage.js";
 import { maskSecret, textBlue, textBold, textDim, textGreen, textRed, textYellow, padVisibleRight, truncateVisible, visibleLength, } from "../lib/text.js";
 import { colorHost, colorName, colorPath, colorUrl, printKeyValue, } from "../lib/output.js";
 import { runCcsStats } from "./ccs-stats.js";
-import { ensureProxyRunning, proxyStateExists, readProxyState, resolveProxyOptions as proxyOptions, resolveProxySwitchBaseUrl, runProxyCommand } from "./ccs-proxy.js";
+import { ensureProxyRunning, proxyStateExists, readProxyProfileStatuses, readProxyState, resolveProxyOptions as proxyOptions, resolveProxySwitchBaseUrl, runProxyCommand } from "./ccs-proxy.js";
 import { syncTomlTemplate, tomlLeafDifferences, } from "../lib/toml.js";
 import { printTable } from "../lib/table.js";
 import { formatCommandFooterLines } from "../lib/terminal.js";
@@ -885,7 +885,7 @@ async function removeProfile() {
     await writeProfiles({ ...data, profiles: { ...configObject(data.profiles, "profiles"), [platform]: profiles }, current }, data);
     console.log(`profile removed: ${textRed(name)}`);
 }
-async function switchProfile(platform, name, data) {
+async function switchProfile(platform, name, data, showDetails = true) {
     const profile = profileFor(data, platform, name);
     if (!profile) {
         throw new Error(`profile not found: ${name}`);
@@ -899,7 +899,8 @@ async function switchProfile(platform, name, data) {
     if (current[platform] !== name) {
         await writeProfiles({ ...data, current: { ...current, [platform]: name } }, data);
     }
-    printProfileDetails(platform, name, profile);
+    if (showDetails)
+        printProfileDetails(platform, name, profile);
 }
 // With proxy mode the client must point at the proxy, which reads the profile itself.
 async function platformFilesMatch(platform, profile) {
@@ -958,7 +959,7 @@ async function useProfile(profiles, requestedName) {
     if (name !== null)
         await applyProfileSelection(PLATFORMS[tab], name);
 }
-async function applyProfileSelection(platform, name) {
+async function applyProfileSelection(platform, name, showDetails = true) {
     const profiles = await readProfiles();
     const previousValue = configObject(profiles.current, "current")[platform];
     const previousName = typeof previousValue === "string" ? previousValue : undefined;
@@ -970,12 +971,12 @@ async function applyProfileSelection(platform, name) {
             console.log(textDim("no changes."));
         }
         else {
-            await switchProfile(platform, name, profiles);
+            await switchProfile(platform, name, profiles, showDetails);
             printKeyValue("current:", `${colorName(name)}  ${textDim(`${PLATFORM_LABELS[platform]} files re-applied`)}`);
         }
         return;
     }
-    await switchProfile(platform, name, profiles);
+    await switchProfile(platform, name, profiles, showDetails);
     await recordProfileUsage(platform, name, "switched_at");
     printKeyValue("current:", `${colorPlatform(platform)} ${previousName ? `${textYellow(previousName)} -> ` : ""}${colorName(name)}`);
 }
@@ -1019,9 +1020,16 @@ function formatProfileListAge(ms, nowMs) {
     const [unit, size] = elapsed >= 86_400_000 ? ["day", 86_400_000] : elapsed >= 3_600_000 ? ["hr", 3_600_000] : ["min", 60_000];
     return `${Math.floor(elapsed / size)}${unit}`;
 }
-const PROFILE_LIST_HINT_TITLES = ["URL", "KEY", "API", "SEARCH", "ADDED", "USED", "SWITCHED"];
 function formatProfileListHint(values, widths) {
     return values.map((value, index) => padVisibleRight(value, widths[index])).join("  ");
+}
+function formatProfileResult(status) {
+    if (!status)
+        return textDim("unknown");
+    if (status.outcome === "cancelled")
+        return textYellow("CANCELLED");
+    const code = status.status === null ? "" : ` ${status.status}`;
+    return status.outcome === "ok" ? textGreen(`OK${code}`) : textRed(`ERROR${code}`);
 }
 function compareProfileListTimes(left, right) {
     if (left === null)
@@ -1041,78 +1049,88 @@ function sortProfileEntries(entries, usage) {
 }
 async function printProfileList(profiles, options) {
     const usage = await readProfileUsage();
+    const statuses = options.status ? await readProxyProfileStatuses(proxyOptions().stateRoot) : undefined;
     const nowMs = Date.now();
-    const groups = PLATFORMS.map((platform) => inspectProfileGroup(profiles, platform));
-    reportProfileErrors(groups);
-    if (isInteractive()) {
-        await selectTabs("Profiles", groups.map(({ platform, current, entries }) => {
-            const rows = sortProfileEntries(entries, usage[platform]).map(({ name, profile, error }) => {
-                const entry = usage[platform]?.[name];
-                return {
-                    name,
-                    current: current === name,
-                    error,
-                    values: profile ? [
-                        colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)),
-                        profile.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
-                        platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
-                        entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
-                        textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
-                        textDim(formatProfileListAge(profileLastUsedMs(entry), nowMs)),
-                        textDim(formatProfileListAge(entry?.switched_at ? Date.parse(entry.switched_at) : null, nowMs)),
-                    ] : [textRed("invalid"), ...Array(6).fill(textDim("-"))],
-                };
-            });
-            const widths = PROFILE_LIST_HINT_TITLES.map((title, index) => Math.max(visibleLength(title), ...rows.map((row) => visibleLength(row.values[index]))));
-            return {
-                label: `${colorPlatform(platform)} · ${colorName(current ?? "-")}`,
-                header: { selectionTitle: "SEL", label: "CUR PROFILE", hint: formatProfileListHint(PROFILE_LIST_HINT_TITLES, widths) },
-                choices: rows.map((row) => ({
-                    value: row.name,
-                    label: `${row.current ? "*" : " "}   ${row.name}`,
-                    hint: formatProfileListHint(row.values, widths),
-                    disabled: row.error,
-                })),
-            };
-        }), { browse: true });
-        return;
-    }
     const columns = [
         { key: "marker", title: "CUR" },
         { key: "name", title: "PROFILE" },
-        { key: "url", title: "URL", flex: true, shrinkPriority: 20 },
-        { key: "key", title: "KEY", shrinkPriority: 10 },
-        { key: "conversion", title: "API", shrinkPriority: 30 },
-        { key: "search", title: "SEARCH", shrinkPriority: 40 },
-        { key: "added", title: "ADDED", shrinkPriority: 50 },
-        { key: "used", title: "USED", shrinkPriority: 50 },
-        { key: "switched", title: "SWITCHED", shrinkPriority: 50 },
+        ...(options.status ? [
+            { key: "used", title: "USED" },
+            { key: "result", title: "RESULT" },
+            { key: "when", title: "WHEN" },
+            { key: "succeeded", title: "LAST OK" },
+        ] : [
+            { key: "url", title: "URL", flex: true, shrinkPriority: 20 },
+            { key: "key", title: "KEY", shrinkPriority: 10 },
+            { key: "conversion", title: "API", shrinkPriority: 30 },
+            { key: "search", title: "SEARCH", shrinkPriority: 40 },
+            { key: "added", title: "ADDED", shrinkPriority: 50 },
+            { key: "used", title: "USED", shrinkPriority: 50 },
+            { key: "switched", title: "SWITCHED", shrinkPriority: 50 },
+        ]),
     ];
-    for (const { platform, current, entries } of groups) {
-        console.log(colorPlatform(platform));
-        printTable(columns, sortProfileEntries(entries, usage[platform]).map(({ name, profile }) => {
+    const groups = PLATFORMS.map((platform) => inspectProfileGroup(profiles, platform));
+    reportProfileErrors(groups);
+    const tables = groups.map(({ platform, current, entries }) => ({
+        platform,
+        current,
+        rows: sortProfileEntries(entries, usage[platform]).map(({ name, profile, error }) => {
             const entry = usage[platform]?.[name];
-            const switchedAt = entry?.switched_at;
-            return {
+            const status = statuses?.[platform].get(name);
+            const cells = {
                 marker: current === name ? textGreen("*") : "",
                 name: colorName(name),
-                url: profile ? colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)) : textRed("invalid"),
-                key: profile?.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
-                conversion: profile && platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
-                search: entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
-                added: textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
                 used: textDim(formatProfileListAge(profileLastUsedMs(entry), nowMs)),
-                switched: textDim(formatProfileListAge(switchedAt ? Date.parse(switchedAt) : null, nowMs)),
+                ...(options.status ? {
+                    result: error ? textRed("INVALID") : !profile?.apiKey ? textRed("NO KEY") : formatProfileResult(status),
+                    when: textDim(formatProfileListAge(status ? Date.parse(status.completedAt) : null, nowMs)),
+                    succeeded: textDim(formatProfileListAge(status?.succeededAt ? Date.parse(status.succeededAt) : null, nowMs)),
+                } : {
+                    url: profile ? colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)) : textRed("invalid"),
+                    key: profile?.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
+                    conversion: profile && platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
+                    search: entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
+                    added: textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
+                    switched: textDim(formatProfileListAge(entry?.switched_at ? Date.parse(entry.switched_at) : null, nowMs)),
+                }),
             };
-        }));
+            return { name, current: current === name, cells, disabled: error ?? (options.status && !profile?.apiKey ? "missing apiKey" : undefined) };
+        }),
+    }));
+    if (isInteractive()) {
+        const hintColumns = columns.slice(2);
+        const titles = hintColumns.map((column) => column.title);
+        const { value: name, tab } = await selectTabs(options.status ? "Switch to which profile?" : "Profiles", tables.map(({ platform, current, rows }) => {
+            const values = rows.map((row) => hintColumns.map((column) => String(row.cells[column.key] ?? "")));
+            const widths = titles.map((title, index) => Math.max(visibleLength(title), ...values.map((row) => visibleLength(row[index]))));
+            return {
+                label: `${colorPlatform(platform)} · ${colorName(current ?? "-")}`,
+                header: { selectionTitle: "SEL", label: "CUR PROFILE", hint: formatProfileListHint(titles, widths) },
+                choices: rows.map((row, index) => ({
+                    value: row.name,
+                    label: `${row.current ? "*" : " "}   ${row.name}`,
+                    hint: formatProfileListHint(values[index], widths),
+                    disabled: row.disabled,
+                })),
+            };
+        }), { browse: !options.status, default: options.status ? groups[0].current : undefined });
+        if (name !== null)
+            await applyProfileSelection(PLATFORMS[tab], name, !options.status);
+        return;
+    }
+    for (const { platform, rows } of tables) {
+        console.log(colorPlatform(platform));
+        printTable(columns, rows.map((row) => row.cells));
     }
 }
 function parseProfileListOptions(args) {
     if (args.length === 0)
-        return { fullUrl: false };
+        return { fullUrl: false, status: false };
     if (args.length === 1 && args[0] === "--full")
-        return { fullUrl: true };
-    throw new Error("usage: ccs list [--full]");
+        return { fullUrl: true, status: false };
+    if (args.length === 1 && args[0] === "--status")
+        return { fullUrl: false, status: true };
+    throw new Error("usage: ccs list [--full | --status]");
 }
 function buildModelsUrl(baseURL) {
     const value = baseURL.trim();
@@ -1286,7 +1304,7 @@ function usageLines() {
         "  ccs proxy [--history N]              # show proxy status",
         "  ccs proxy [watch|reroute|cancel|capture|search|compact|config|install|restart|restore|serve] # manage proxy state and runtime",
         "  ccs use [NAME]                       # switch to a profile",
-        "  ccs list [--full] | l [--full]       # list profiles",
+        "  ccs list [--full | --status] | l [--full | --status] # list profiles",
         "  ccs config                           # create or update profiles.json, config.toml, and AGENTS.md from the templates",
         "  ccs sync [user@host]                 # pull or push profiles.json with another device over ssh",
         "  ccs add [NAME]                       # create or edit a profile; save after entering its values",

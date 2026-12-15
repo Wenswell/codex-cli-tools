@@ -135,6 +135,30 @@ export async function readProxyState(stateRoot = process.env.CCS_PROXY_STATE_ROO
     const raw = await readRawProxyState(stateRoot);
     return raw ? normalizeProxyState(raw) : null;
 }
+export async function readProxyProfileStatuses(stateRoot) {
+    const profiles = { codex: new Map(), claude: new Map() };
+    const state = await readProxyState(stateRoot);
+    for (const request of state?.metrics.recent_requests ?? []) {
+        if (!request.upstream || !request.completed_at)
+            continue;
+        const entries = profiles[proxyRequestPlatform(request.path)];
+        const succeeded = request.final_action === "passed"
+            && request.status !== null && request.status >= 200 && request.status < 300;
+        let entry = entries.get(request.upstream);
+        if (!entry) {
+            entry = {
+                status: request.status,
+                outcome: succeeded ? "ok" : request.final_action === "client_aborted" ? "cancelled" : "error",
+                completedAt: request.completed_at,
+                succeededAt: succeeded ? request.completed_at : null,
+            };
+            entries.set(request.upstream, entry);
+        }
+        if (succeeded && entry.succeededAt === null)
+            entry.succeededAt = request.completed_at;
+    }
+    return profiles;
+}
 export async function proxyStateExists(stateRoot = process.env.CCS_PROXY_STATE_ROOT || path.join(codexToolsCacheDir(), "proxy")) {
     return (await readRawProxyState(stateRoot)) !== null;
 }

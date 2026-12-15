@@ -350,7 +350,7 @@ test("ccs exposes route conversion in current, list, and profile views", async (
     const fullList = await runCcs(["dist/bin/ccs.js", "list", "--full"], home, env);
     assert.match(fullList, /https:\/\/test001\.example\.test/);
     assert.match(fullList, /https:\/\/direct\.example\.test/);
-    await assert.rejects(() => runCcs(["dist/bin/ccs.js", "list", "--unknown"], home, env), /usage: ccs list \[--full\]/);
+    await assert.rejects(() => runCcs(["dist/bin/ccs.js", "list", "--unknown"], home, env), /usage: ccs list \[--full \| --status\]/);
     assert.match(profile, /^conversion:\s+responses→chat$/m);
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -439,6 +439,131 @@ test("ccs list sorts by used, switched, and added timestamps with empty values l
 
     const interactive = await runCcsInteractive(["list"], home, [["SEL CUR PROFILE", KEYS.enter]]);
     assert.deepEqual(ordered(interactive.output), expected);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ccs list status shows recent proxy results without profile configuration details", async () => {
+  const home = await writeProfiles({
+    profiles: {
+      codex: {
+        recent: { baseURL: "http://127.0.0.1:1", apiKey: "private-recent-key" },
+        healthy: { baseURL: "http://127.0.0.1:1", apiKey: "private-healthy-key" },
+        broken_stream: { baseURL: "http://127.0.0.1:1", apiKey: "private-stream-key" },
+        unused: { baseURL: "http://127.0.0.1:1", apiKey: "private-unused-key" },
+        empty: { baseURL: "http://127.0.0.1:1", apiKey: "" },
+      },
+      claude: {
+        recent: { baseURL: "http://127.0.0.1:1", apiKey: "private-claude-key" },
+      },
+    },
+    current: { codex: "recent", claude: "recent" },
+  });
+  const now = Date.now();
+  const ago = (ms) => new Date(now - ms).toISOString();
+  const usageDir = join(home, ".cache", "codex-tools");
+  const stateRoot = join(usageDir, "proxy");
+  const proxyPort = await reservePort();
+  await mkdir(usageDir, { recursive: true });
+  await writeFile(join(usageDir, "profile-usage.json"), JSON.stringify({
+    version: 2,
+    profiles: {
+      codex: {
+        recent: { requested_at: ago(60_000) },
+        healthy: { launched_at: ago(2 * 60_000) },
+        unused: { launched_at: ago(3 * 60 * 60_000) },
+      },
+    },
+  }));
+  await writeProxyStateForRunTest(home, stateRoot, proxyPort);
+  const statePath = join(stateRoot, "proxy.json");
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  const request = (profile, path, completedAt, status, finalAction) => ({
+    schema_version: 10,
+    id: `${profile}-${completedAt}`,
+    started_at: completedAt,
+    completed_at: completedAt,
+    method: "POST",
+    path,
+    protocol_conversion: null,
+    conversion_failure_stage: null,
+    status,
+    upstream_status: status,
+    client_status: status,
+    final_action: finalAction,
+    failure_summary: null,
+    upstream: profile,
+    attempts: 1,
+    latency_ms: 10,
+    client_ttfb_ms: null,
+    upstream_wait_ms: null,
+    request_bytes: 1,
+    response_bytes: 1,
+    session: null,
+    client_turn_id: null,
+    client_request_attempt: 1,
+    request_kind: "normal",
+    request_model: null,
+    request_reasoning_effort: null,
+    request_body_sha256: null,
+    retry_summary: { total: 0, upstream_capacity: 0, http_429: 0, http_503: 0 },
+    error: null,
+  });
+  state.metrics.recent_requests = [
+    request("recent", "/v1/responses", ago(60_000), 401, "upstream_error"),
+    request("healthy", "/v1/responses", ago(2 * 60_000), 200, "passed"),
+    request("broken_stream", "/v1/responses", ago(3 * 60_000), 200, "upstream_stream_terminated"),
+    request("recent", "/v1/messages", ago(4 * 60_000), 200, "passed"),
+    request("recent", "/v1/responses", ago(10 * 60_000), 200, "passed"),
+  ];
+  await writeFile(statePath, JSON.stringify(state));
+
+  try {
+    const sourceProfiles = await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8");
+    const env = { CCS_PROXY_STATE_ROOT: stateRoot, XDG_CACHE_HOME: join(home, ".cache") };
+    const output = await runCcs(["dist/bin/ccs.js", "list", "--status"], home, env);
+    assert.match(output, /^CUR\s+PROFILE\s+USED\s+RESULT\s+WHEN\s+LAST OK/m);
+    assert.match(output, /recent\s+1min\s+ERROR 401\s+1min\s+10min/);
+    assert.match(output, /healthy\s+2min\s+OK 200\s+2min\s+2min/);
+    assert.match(output, /broken_stream\s+-\s+ERROR 200\s+3min\s+-/);
+    assert.match(output, /unused\s+3hr\s+unknown\s+-\s+-/);
+    assert.match(output, /NO KEY/);
+    assert.match(output, /CLAUDE[\s\S]*recent\s+-\s+OK 200\s+4min\s+4min/);
+    assert.doesNotMatch(output, /https?:\/\/|127\.0\.0\.1|private-|\b(?:URL|API|ADDED)\b/);
+    const alias = await runCcs(["dist/bin/ccs.js", "l", "--status"], home, env);
+    assert.match(alias, /LAST OK/);
+    await assert.rejects(
+      () => runCcs(["dist/bin/ccs.js", "list", "--status", "--full"], home),
+      /usage: ccs list \[--full \| --status\]/,
+    );
+    assert.equal(await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8"), sourceProfiles);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ccs list status switches to the selected profile in a terminal", async () => {
+  const home = await writeProfiles({
+    profiles: {
+      codex: {
+        current: { baseURL: "https://current.example.test", apiKey: "current-private-key" },
+        next: { baseURL: "https://next.example.test", apiKey: "next-private-key" },
+      },
+    },
+    current: { codex: "current" },
+  });
+  try {
+    const { output } = await runCcsInteractive(["list", "--status"], home, [
+      ["SEL CUR PROFILE", `${KEYS.down}${KEYS.enter}`],
+    ]);
+    assert.match(output, /LAST OK/);
+    assert.match(output, /current:\s+CODEX current -> next/);
+    assert.doesNotMatch(output, /https?:\/\/|private-key|\b(?:URL|API|ADDED)\b/);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8")).current,
+      { codex: "next" },
+    );
   } finally {
     await rm(home, { recursive: true, force: true });
   }

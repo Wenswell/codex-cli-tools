@@ -17,6 +17,11 @@ Proxy state lives under `~/.cache/codex-tools/proxy`:
 - `backups/config-<timestamp>.toml`: complete `config.toml` snapshot made before `ccs proxy install`; the path is stored in `proxy.json.backup_path` while the install is active.
 - `backups/config-restore-<timestamp>.toml`: complete `config.toml` snapshot made before `ccs proxy restore`.
 
+`ccs list --status` summarizes `metrics.recent_requests` from `proxy.json` by
+platform and profile. It reads the newest completed result and latest completed
+2xx success in that 100-record window, without starting the proxy or contacting
+providers. See the [CCS guide](./CCS.md) for selection behavior and status columns.
+
 ## Route boundary
 
 The proxy HTTP server separates local control traffic from upstream forwarding.
