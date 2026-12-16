@@ -17,7 +17,7 @@ import { formatCompactBytes, formatDurationMs } from "../lib/format.js";
 import { colorCount, colorName, colorPath, colorUrl, printError, printKeyValue } from "../lib/output.js";
 import { appendBoundedJsonLine } from "../lib/runtime-log.js";
 import { createLiveViewController, runLiveView } from "../lib/live-view.js";
-import { assertProfile, configObject, currentProfileName, profileFor, profilesOf, proxyRouteConfig, readProfiles, writeProfiles } from "../lib/profiles.js";
+import { assertProfile, configObject, currentProfileName, profileFor, profilesOf, proxyRouteConfig, readProfiles, writeProfiles, PLATFORMS } from "../lib/profiles.js";
 import { recordProfileUsage } from "../lib/profile-usage.js";
 import { formatShortcut, input, isInteractive, multiSelect, readShortcutKey, select } from "../lib/prompt.js";
 import { setUsageCommand } from "../lib/usage.js";
@@ -43,7 +43,7 @@ const SEARCH_PROXY_PATHS = new Set(["/alpha/search", "/v1/alpha/search"]);
 // Claude Code Messages API paths, including /v1/messages/count_tokens.
 const CLAUDE_PROXY_PATH = /^\/v1\/messages(?:\/|$)/;
 const PROXY_HEALTH_PROTOCOL = 10;
-const PROXY_STATE_SCHEMA_VERSION = 6;
+const PROXY_STATE_SCHEMA_VERSION = 7;
 const PROXY_STATE_FILE = "proxy.json";
 const PROXY_DEFAULT_STATUS_RETRY_STATUSES = [429, 503, 520];
 const PROXY_DEFAULT_STATUS_RETRY = {
@@ -138,26 +138,48 @@ export async function readProxyState(stateRoot = process.env.CCS_PROXY_STATE_ROO
 export async function readProxyProfileStatuses(stateRoot) {
     const profiles = { codex: new Map(), claude: new Map() };
     const state = await readProxyState(stateRoot);
+    for (const platform of PLATFORMS) {
+        for (const [name, count] of Object.entries(state?.metrics.profile_request_counts[platform] ?? {})) {
+            profiles[platform].set(name, emptyProxyProfileStatus(count));
+        }
+    }
     for (const request of state?.metrics.recent_requests ?? []) {
         if (!request.upstream || !request.completed_at)
             continue;
-        const entries = profiles[proxyRequestPlatform(request.path)];
+        const platform = proxyRequestPlatform(request.path);
+        let entry = profiles[platform].get(request.upstream);
+        if (!entry) {
+            entry = emptyProxyProfileStatus(0);
+            profiles[platform].set(request.upstream, entry);
+        }
+        entry.recentRequestCount += 1;
         const succeeded = request.final_action === "passed"
             && request.status !== null && request.status >= 200 && request.status < 300;
-        let entry = entries.get(request.upstream);
-        if (!entry) {
-            entry = {
+        if (entry.result === null) {
+            entry.result = {
                 status: request.status,
                 outcome: succeeded ? "ok" : request.final_action === "client_aborted" ? "cancelled" : "error",
                 completedAt: request.completed_at,
                 succeededAt: succeeded ? request.completed_at : null,
             };
-            entries.set(request.upstream, entry);
         }
-        if (succeeded && entry.succeededAt === null)
-            entry.succeededAt = request.completed_at;
+        else if (succeeded && entry.result.succeededAt === null) {
+            entry.result.succeededAt = request.completed_at;
+        }
+        if (isProxySearchPath(request.path) && entry.search === null) {
+            const status = request.upstream_status ?? request.status;
+            const unsupported = request.upstream_status === 404 || request.upstream_status === 405;
+            entry.search = {
+                status,
+                outcome: succeeded ? "ok" : unsupported ? "unsupported" : request.final_action === "client_aborted" ? "cancelled" : "error",
+                completedAt: request.completed_at,
+            };
+        }
     }
     return profiles;
+}
+function emptyProxyProfileStatus(totalRequestCount) {
+    return { recentRequestCount: 0, totalRequestCount, result: null, search: null };
 }
 export async function proxyStateExists(stateRoot = process.env.CCS_PROXY_STATE_ROOT || path.join(codexToolsCacheDir(), "proxy")) {
     return (await readRawProxyState(stateRoot)) !== null;
@@ -771,6 +793,7 @@ function createProxyMetrics() {
         active_requests: [],
         status_counts: createProxyStatusCounts(),
         upstream_hit_counts: {},
+        profile_request_counts: createProxyProfileRequestCounts(),
         latency_ms: {
             last: null,
             count: 0,
@@ -780,6 +803,9 @@ function createProxyMetrics() {
         },
         recent_requests: [],
     };
+}
+function createProxyProfileRequestCounts() {
+    return { codex: Object.create(null), claude: Object.create(null) };
 }
 function createProxyStatusCounts() {
     return {};
@@ -819,10 +845,24 @@ function parseProxyMetrics(value) {
         .map((request, index) => parseProxyRequestRecord(request, `proxy.json.metrics.active_requests[${index}]`))
         .slice(0, PROXY_ACTIVE_REQUEST_LIMIT);
     const windowMetrics = proxyMetricsFromRecentRequests(recentRequests);
+    const rawProfileRequestCounts = requireProxyObject(raw.profile_request_counts, "proxy.json.metrics.profile_request_counts");
+    const profileRequestCounts = createProxyProfileRequestCounts();
+    for (const platform of PLATFORMS) {
+        const counts = rawProfileRequestCounts[platform] === undefined
+            ? {}
+            : requireProxyObject(rawProfileRequestCounts[platform], `proxy.json.metrics.profile_request_counts.${platform}`);
+        const platformCounts = Object.create(null);
+        for (const [name, count] of Object.entries(counts)) {
+            requireProxyField(counts, name, `proxy.json.metrics.profile_request_counts.${platform}`, isNonNegativeInteger, "non-negative integer");
+            platformCounts[name] = count;
+        }
+        profileRequestCounts[platform] = platformCounts;
+    }
     return {
         ...windowMetrics,
         active_requests: activeRequests,
         recent_requests: recentRequests,
+        profile_request_counts: profileRequestCounts,
     };
 }
 function parseProxyRequestRecord(value, source) {
@@ -1020,6 +1060,7 @@ async function completeProxyRequestMetric(state, stateRoot, record) {
         metrics.active_requests = metrics.active_requests.filter((request) => request.id !== record.id);
         metrics.recent_requests.unshift(compactRecord);
         metrics.recent_requests = metrics.recent_requests.slice(0, PROXY_RECENT_REQUEST_LIMIT);
+        incrementProxyProfileRequestCount(metrics, compactRecord.path, compactRecord.upstream);
         const windowMetrics = proxyMetricsFromRecentRequests(metrics.recent_requests);
         metrics.total_requests = windowMetrics.total_requests;
         metrics.status_counts = windowMetrics.status_counts;
@@ -1085,6 +1126,12 @@ function incrementProxyUpstreamHitCount(counts, upstream) {
     if (!upstream) {
         return;
     }
+    counts[upstream] = (counts[upstream] ?? 0) + 1;
+}
+function incrementProxyProfileRequestCount(metrics, requestPath, upstream) {
+    if (!upstream)
+        return;
+    const counts = metrics.profile_request_counts[proxyRequestPlatform(requestPath)];
     counts[upstream] = (counts[upstream] ?? 0) + 1;
 }
 function averageLatency(latency) {
@@ -2921,7 +2968,6 @@ async function serveProxy(options) {
     const statusRetryWaits = new Map();
     let captureTask = null;
     const profileUsageWrittenAt = new Map();
-    const searchSuccessRecorded = new Set();
     let profileUsageQueue = Promise.resolve();
     const noteProfileRequest = (platform, name) => {
         const key = `${platform}/${name}`;
@@ -2935,21 +2981,6 @@ async function serveProxy(options) {
             event: "ccs_proxy_profile_usage_failed",
             platform,
             profile: name,
-            error: error instanceof Error ? error.message : String(error),
-        }).catch(() => undefined));
-    };
-    const noteSuccessfulSearch = (name) => {
-        const key = `codex/${name}`;
-        if (searchSuccessRecorded.has(key))
-            return;
-        searchSuccessRecorded.add(key);
-        profileUsageQueue = profileUsageQueue
-            .then(() => recordProfileUsage("codex", name, "search_succeeded_at"))
-            .catch((error) => appendProxyJsonLine(proxyLogPath(options.stateRoot), {
-            event: "ccs_proxy_profile_usage_failed",
-            platform: "codex",
-            profile: name,
-            usage_event: "search_succeeded_at",
             error: error instanceof Error ? error.message : String(error),
         }).catch(() => undefined));
     };
@@ -3421,9 +3452,6 @@ async function serveProxy(options) {
                 });
                 if (logRequestError && errorText) {
                     await logProxyRequestError(options.stateRoot, activeRecord, status, errorText);
-                }
-                if (isProxySearchPath(requestPath) && status !== null && status >= 200 && status < 300 && finalAction === "passed" && upstream) {
-                    noteSuccessfulSearch(upstream);
                 }
                 if (captureOwner && captureRequest) {
                     try {

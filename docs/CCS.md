@@ -50,11 +50,11 @@ without hiding runtime state. Editors preview repairs and write only after exact
 Run `ccs` without arguments to print the current profile of each platform (Codex always, Claude Code once a claude profile exists), `user@host`, and a compact two-level command footer:
 
 ```text
-commands:   version | PROFILE | models | use | list | config | sync | add | remove | stats
+commands:   version | PROFILE | models | use | list | status | config | sync | add | remove | stats
 namespaces: proxy | --help
 ```
 
-In a terminal, the footer highlights one letter per command and waits for a key: `v`ersion, `m`odels, `u`se, `l`ist, `c`onfig, `s`ync, `a`dd, `r`emove, s`t`ats, `p`roxy, and `h`elp. The key runs that command once and exits; any other key exits. `ccs proxy` works the same way after its snapshot: `w`atch, `c`apture, ca`n`cel, r`e`route, `m`ode, `s`earch, com`p`act, con`f`ig, and res`t`art. Each key target is read-only or opens a selection or preview that `Esc` or a declined `yes` leaves unchanged. Without a terminal, the footer is plain text and the command exits immediately.
+In a terminal, the footer highlights one letter per command and waits for a key: `v`ersion, `m`odels, `u`se, `l`ist, s`t`atus, `c`onfig, `s`ync, a`d`d, `r`emove, st`a`ts, `p`roxy, and `h`elp. The key runs that command once and exits; any other key exits. `ccs proxy` works the same way after its snapshot: `w`atch, `c`apture, ca`n`cel, `r`eroute, `m`ode, `s`earch, com`p`act, con`f`ig, and res`t`art. Each key target is read-only or opens a selection or preview that `Esc` cancels. Without a terminal, the footer is plain text and the command exits immediately.
 
 Supported commands:
 
@@ -75,7 +75,8 @@ ccs proxy compact
 ccs proxy config
 ccs proxy install|restart|restore|serve
 ccs use [NAME]
-ccs list [--full | --status] | l [--full | --status]
+ccs list [--full] | l [--full]
+ccs status
 ccs config
 ccs sync [user@host]
 ccs add [NAME]
@@ -86,11 +87,11 @@ ccs stats
 `ccs list`, `ccs use` without a name, and `ccs remove` show CODEX / CLAUDE tabs
 in a terminal, starting on CODEX. Use Left/Right to switch platform and Up/Down
 to move within its profiles. Empty tabs remain available. Enter selects a profile
-in `ccs use` and `ccs remove`; for `ccs list` without `--status`, Enter closes
-the read-only browser. Esc cancels. Non-interactive
+in `ccs use` and `ccs remove`; `ccs list` Enter closes the read-only browser.
+`ccs status` Enter switches to the selected profile. Esc cancels. Non-interactive
 `list` and `use` output separate platform groups. `ccs list` prints aligned
 columns for current marker, profile, URL, masked key, API conversion, search
-success, and added/used/switched times. URLs show only the host by default;
+result, and added/used/switched times. URLs show only the host by default;
 `ccs list --full` shows the complete URL. Interactive profile rows include
 column headings and align values to their column widths. Profile list times use
 compact values such as `5min` and `3day`, with `-` for missing timestamps.
@@ -98,16 +99,18 @@ Profiles sort by USED, SWITCHED, then ADDED, newest first; empty values sort
 after timestamps within each field. Interactive tabs show each platform's current
 profile, with separate `SEL` focus and `CUR` current-profile columns.
 
-`ccs list --status` and `ccs l --status` show `CUR PROFILE USED RESULT WHEN LAST OK`:
-last use, latest completed proxy result, result age, and last successful request
-age. Results come from the proxy's 100-record state window, grouped separately
-by platform and profile. `OK` means a completed 2xx request, failures show `ERROR`
-with the HTTP status when available, and a client abort shows `CANCELLED`.
-Profiles without a result in that window show `unknown`; a profile without a key
-shows `NO KEY`. This is local historical status. Opening the list sends no
-provider requests. Interactive Enter switches to the selected profile;
-non-interactive use only prints the table. URLs, keys, API conversion, search,
-and added times are omitted, including after selection.
+`ccs status` shows `CUR PROFILE USED RECENT TOTAL RESULT WHEN LAST OK SEARCH`:
+last use, requests in the proxy's latest 100-record window, cumulative forwarded
+requests, latest completed result and age, last successful request age, and the
+latest search result. Counts and results are grouped by platform and profile.
+`SEARCH` shows `OK`, `UNSUPPORTED` for upstream HTTP 404/405, `ERROR` for other
+failures, or `unknown` when no search result is in the window. `ccs list` shows
+the same search result in its SEARCH column. A profile without a request result
+shows `unknown`; one without a key shows `NO KEY`. This is local historical
+status. Opening either list sends no provider requests. Interactive Enter in
+`ccs status` switches to the selected profile; non-interactive use only prints
+the table. Status output omits URLs, keys, API conversion, and added times,
+including after selection.
 
 `ccs models [PROFILE]` reads the model list from the selected profile's `v1/models` endpoint and prints `model`, `owned_by`, and `created` columns. With no name it uses the current Codex profile. A name shared by both platforms opens a platform prompt and requires a terminal. The request sends the profile API key as `Authorization: Bearer` and resolves the endpoint from its `baseURL`.
 
@@ -242,9 +245,7 @@ Profile times are stored by platform and name in `~/.cache/codex-tools/profile-u
 - `switched_at`: the profile became current through `ccs use`.
 - `launched_at`: `cx run`, `cxx run`, or `cxxs run` started Codex with the profile.
 - `requested_at`: the proxy sent a request with the profile, including search, compaction, and pinned `run PROFILE` routing. The proxy writes it at most once per minute per profile.
-- `search_succeeded_at`: the profile returned a completed 2xx response for an alpha search request.
-
-"Used" is the newer of `launched_at` and `requested_at`. `ccs` shows when the current profile was switched to, and `ccs list` shows added, used, and switched times plus whether search succeeded. `ccs list --status` uses the profile's last launch/request timestamp for USED and the proxy state snapshot for request results. The file is a display aid: a missing or unreadable file shows no times, and concurrent writers can drop one timestamp update.
+"Used" is the newer of `launched_at` and `requested_at`. `ccs` shows when the current profile was switched to, and `ccs list` shows added, used, and switched times plus the latest observed search result. `ccs status` uses the profile's last launch/request timestamp for USED and proxy state for counts and results. The file is a display aid: a missing or unreadable file shows no times, and concurrent writers can drop one timestamp update.
 
 Show a profile without switching:
 

@@ -307,6 +307,13 @@ test("ccs status keys run one highlighted command and other keys exit", async ()
     assert.doesNotMatch(exited.output, /^ccs \d/m);
     assert.doesNotMatch(exited.output, /Usage:/);
 
+    const status = await runCcsInteractive([], home, [
+      ["press a highlighted key", "t"],
+      ["SEL CUR PROFILE", KEYS.enter],
+    ]);
+    assert.match(status.output, /commands:.*status/);
+    assert.match(status.output, /RECENT.*TOTAL.*SEARCH/);
+
     const proxy = await runCcsInteractive([], home, [
       ["press a highlighted key", "p"],
       ["watch | capture | cancel", "w"],
@@ -350,7 +357,7 @@ test("ccs exposes route conversion in current, list, and profile views", async (
     const fullList = await runCcs(["dist/bin/ccs.js", "list", "--full"], home, env);
     assert.match(fullList, /https:\/\/test001\.example\.test/);
     assert.match(fullList, /https:\/\/direct\.example\.test/);
-    await assert.rejects(() => runCcs(["dist/bin/ccs.js", "list", "--unknown"], home, env), /usage: ccs list \[--full \| --status\]/);
+    await assert.rejects(() => runCcs(["dist/bin/ccs.js", "list", "--unknown"], home, env), /usage: ccs list \[--full\]/);
     assert.match(profile, /^conversion:\s+responses→chat$/m);
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -444,7 +451,7 @@ test("ccs list sorts by used, switched, and added timestamps with empty values l
   }
 });
 
-test("ccs list status shows recent proxy results without profile configuration details", async () => {
+test("ccs status shows provider counts and request and search results", async () => {
   const home = await writeProfiles({
     profiles: {
       codex: {
@@ -510,10 +517,17 @@ test("ccs list status shows recent proxy results without profile configuration d
     retry_summary: { total: 0, upstream_capacity: 0, http_429: 0, http_503: 0 },
     error: null,
   });
+  state.metrics.profile_request_counts = {
+    codex: { recent: 8, healthy: 4, broken_stream: 3 },
+    claude: { recent: 2 },
+  };
   state.metrics.recent_requests = [
     request("recent", "/v1/responses", ago(60_000), 401, "upstream_error"),
     request("healthy", "/v1/responses", ago(2 * 60_000), 200, "passed"),
     request("broken_stream", "/v1/responses", ago(3 * 60_000), 200, "upstream_stream_terminated"),
+    request("recent", "/alpha/search", ago(4 * 60_000), 404, "upstream_error"),
+    request("healthy", "/v1/alpha/search", ago(5 * 60_000), 200, "passed"),
+    request("broken_stream", "/alpha/search", ago(6 * 60_000), 500, "upstream_error"),
     request("recent", "/v1/messages", ago(4 * 60_000), 200, "passed"),
     request("recent", "/v1/responses", ago(10 * 60_000), 200, "passed"),
   ];
@@ -522,28 +536,31 @@ test("ccs list status shows recent proxy results without profile configuration d
   try {
     const sourceProfiles = await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8");
     const env = { CCS_PROXY_STATE_ROOT: stateRoot, XDG_CACHE_HOME: join(home, ".cache") };
-    const output = await runCcs(["dist/bin/ccs.js", "list", "--status"], home, env);
-    assert.match(output, /^CUR\s+PROFILE\s+USED\s+RESULT\s+WHEN\s+LAST OK/m);
-    assert.match(output, /recent\s+1min\s+ERROR 401\s+1min\s+10min/);
-    assert.match(output, /healthy\s+2min\s+OK 200\s+2min\s+2min/);
-    assert.match(output, /broken_stream\s+-\s+ERROR 200\s+3min\s+-/);
-    assert.match(output, /unused\s+3hr\s+unknown\s+-\s+-/);
+    const output = await runCcs(["dist/bin/ccs.js", "status"], home, env);
+    assert.match(output, /^CUR\s+PROFILE\s+USED\s+RECENT\s+TOTAL\s+RESULT\s+WHEN\s+LAST OK\s+SEARCH/m);
+    assert.match(output, /recent\s+1min\s+3\s+8\s+ERROR 401\s+1min\s+10min\s+UNSUPPORTED 404/);
+    assert.match(output, /healthy\s+2min\s+2\s+4\s+OK 200\s+2min\s+2min\s+OK/);
+    assert.match(output, /broken_stream\s+-\s+2\s+3\s+ERROR 200\s+3min\s+-\s+ERROR 500/);
+    assert.match(output, /unused\s+3hr\s+0\s+0\s+unknown\s+-\s+-\s+unknown/);
     assert.match(output, /NO KEY/);
-    assert.match(output, /CLAUDE[\s\S]*recent\s+-\s+OK 200\s+4min\s+4min/);
+    assert.match(output, /CLAUDE[\s\S]*recent\s+-\s+1\s+2\s+OK 200\s+4min\s+4min\s+unknown/);
     assert.doesNotMatch(output, /https?:\/\/|127\.0\.0\.1|private-|\b(?:URL|API|ADDED)\b/);
-    const alias = await runCcs(["dist/bin/ccs.js", "l", "--status"], home, env);
-    assert.match(alias, /LAST OK/);
+    const list = await runCcs(["dist/bin/ccs.js", "list"], home, env);
+    assert.match(list, /recent.*UNSUPPORTED 404/);
+    assert.match(list, /healthy.*\bOK\b/);
+    assert.match(list, /broken_stream.*ERROR 500/);
     await assert.rejects(
-      () => runCcs(["dist/bin/ccs.js", "list", "--status", "--full"], home),
-      /usage: ccs list \[--full \| --status\]/,
+      () => runCcs(["dist/bin/ccs.js", "list", "--status"], home),
+      /usage: ccs list \[--full\]/,
     );
+    await assert.rejects(() => runCcs(["dist/bin/ccs.js", "status", "--full"], home), /usage: ccs status/);
     assert.equal(await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8"), sourceProfiles);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("ccs list status switches to the selected profile in a terminal", async () => {
+test("ccs status switches to the selected profile in a terminal", async () => {
   const home = await writeProfiles({
     profiles: {
       codex: {
@@ -554,7 +571,7 @@ test("ccs list status switches to the selected profile in a terminal", async () 
     current: { codex: "current" },
   });
   try {
-    const { output } = await runCcsInteractive(["list", "--status"], home, [
+    const { output } = await runCcsInteractive(["status"], home, [
       ["SEL CUR PROFILE", `${KEYS.down}${KEYS.enter}`],
     ]);
     assert.match(output, /LAST OK/);
@@ -923,17 +940,19 @@ test("ccs use switches Claude Code settings independently of Codex", async () =>
       });
       assert.equal(searchResponse.status, 200);
       await searchResponse.text();
-      let usage;
+      let proxyState;
       for (let attempt = 0; attempt < 20; attempt += 1) {
         try {
-          usage = JSON.parse(await readFile(join(home, ".cache", "codex-tools", "profile-usage.json"), "utf8"));
+          proxyState = JSON.parse(await readFile(join(stateRoot, "proxy.json"), "utf8"));
         } catch {
-          usage = null;
+          proxyState = null;
         }
-        if (usage?.profiles?.codex?.pool?.search_succeeded_at) break;
+        if (proxyState?.metrics?.profile_request_counts?.codex?.pool === 2) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      assert.ok(Number.isFinite(Date.parse(usage?.profiles?.codex?.pool?.search_succeeded_at)));
+      assert.equal(proxyState?.metrics?.profile_request_counts?.codex?.pool, 2);
+      assert.equal(proxyState?.metrics?.profile_request_counts?.claude?.pool, 1);
+      assert.ok(proxyState?.metrics?.recent_requests.some((record) => record.path === "/alpha/search" && record.upstream === "pool"));
       assert.deepEqual(requests.slice(-3), [
         { url: "/v1/models", authorization: "Bearer codex-token-123456" },
         { url: "/v1/messages/count_tokens", authorization: "Bearer pool-token-123456" },
@@ -1574,7 +1593,7 @@ async function writeProfiles(profiles) {
 async function writeProxyStateForRunTest(home, stateRoot, proxyPort) {
   await mkdir(stateRoot, { recursive: true });
   await writeFile(join(stateRoot, "proxy.json"), JSON.stringify({
-    state_schema_version: 6,
+    state_schema_version: 7,
     installed_at: "2026-01-01T00:00:00.000Z",
     codex_config_path: join(home, ".codex", "config.toml"),
     provider_name: "codex",
@@ -1595,6 +1614,7 @@ async function writeProxyStateForRunTest(home, stateRoot, proxyPort) {
       active_requests: [],
       status_counts: {},
       upstream_hit_counts: {},
+      profile_request_counts: { codex: {}, claude: {} },
       latency_ms: { last: null, count: 0, sum: 0, min: null, max: null },
       recent_requests: [],
     },

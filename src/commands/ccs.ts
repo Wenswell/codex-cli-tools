@@ -1200,10 +1200,22 @@ function formatProfileListHint(values: string[], widths: number[]): string {
 }
 
 function formatProfileResult(status: ProxyProfileStatus | undefined): string {
-  if (!status) return textDim("unknown");
-  if (status.outcome === "cancelled") return textYellow("CANCELLED");
-  const code = status.status === null ? "" : ` ${status.status}`;
-  return status.outcome === "ok" ? textGreen(`OK${code}`) : textRed(`ERROR${code}`);
+  const result = status?.result;
+  if (!result) return textDim("unknown");
+  if (result.outcome === "cancelled") return textYellow("CANCELLED");
+  const code = result.status === null ? "" : ` ${result.status}`;
+  return result.outcome === "ok" ? textGreen(`OK${code}`) : textRed(`ERROR${code}`);
+}
+
+function formatProfileSearch(status: ProxyProfileStatus | undefined): string {
+  const search = status?.search;
+  if (!search) return textDim("unknown");
+  if (search.outcome === "ok") return textGreen("OK");
+  if (search.outcome === "cancelled") return textYellow("CANCELLED");
+  const code = search.status === null ? "" : ` ${search.status}`;
+  return search.outcome === "unsupported"
+    ? textYellow(`UNSUPPORTED${code}`)
+    : textRed(`ERROR${code}`);
 }
 
 function compareProfileListTimes(left: number | null, right: number | null): number {
@@ -1227,16 +1239,19 @@ function sortProfileEntries(
 
 async function printProfileList(profiles: ProfilesFile, options: ProfileListOptions): Promise<void> {
   const usage = await readProfileUsage();
-  const statuses = options.status ? await readProxyProfileStatuses(proxyOptions().stateRoot) : undefined;
+  const statuses = await readProxyProfileStatuses(proxyOptions().stateRoot);
   const nowMs = Date.now();
   const columns: TableColumn[] = [
     { key: "marker", title: "CUR" },
     { key: "name", title: "PROFILE" },
     ...(options.status ? [
       { key: "used", title: "USED" },
+      { key: "recent", title: "RECENT" },
+      { key: "total", title: "TOTAL" },
       { key: "result", title: "RESULT" },
       { key: "when", title: "WHEN" },
       { key: "succeeded", title: "LAST OK" },
+      { key: "search", title: "SEARCH" },
     ] : [
       { key: "url", title: "URL", flex: true, shrinkPriority: 20 },
       { key: "key", title: "KEY", shrinkPriority: 10 },
@@ -1261,13 +1276,16 @@ async function printProfileList(profiles: ProfilesFile, options: ProfileListOpti
         used: textDim(formatProfileListAge(profileLastUsedMs(entry), nowMs)),
         ...(options.status ? {
           result: error ? textRed("INVALID") : !profile?.apiKey ? textRed("NO KEY") : formatProfileResult(status),
-          when: textDim(formatProfileListAge(status ? Date.parse(status.completedAt) : null, nowMs)),
-          succeeded: textDim(formatProfileListAge(status?.succeededAt ? Date.parse(status.succeededAt) : null, nowMs)),
+          recent: String(status?.recentRequestCount ?? 0),
+          total: String(status?.totalRequestCount ?? 0),
+          when: textDim(formatProfileListAge(status?.result ? Date.parse(status.result.completedAt) : null, nowMs)),
+          succeeded: textDim(formatProfileListAge(status?.result?.succeededAt ? Date.parse(status.result.succeededAt) : null, nowMs)),
+          search: formatProfileSearch(status),
         } : {
           url: profile ? colorUrl(formatProfileUrl(profile.baseURL, options.fullUrl)) : textRed("invalid"),
           key: profile?.apiKey ? textDim(maskSecret(profile.apiKey)) : textDim("(empty)"),
           conversion: profile && platform === "codex" ? formatRouteConversion(profile) : textDim("-"),
-          search: entry?.search_succeeded_at ? textGreen("yes") : textDim("-"),
+          search: formatProfileSearch(status),
           added: textDim(formatProfileListAge(entry?.added_at ? Date.parse(entry.added_at) : null, nowMs)),
           switched: textDim(formatProfileListAge(entry?.switched_at ? Date.parse(entry.switched_at) : null, nowMs)),
         }),
@@ -1305,8 +1323,7 @@ async function printProfileList(profiles: ProfilesFile, options: ProfileListOpti
 function parseProfileListOptions(args: string[]): ProfileListOptions {
   if (args.length === 0) return { fullUrl: false, status: false };
   if (args.length === 1 && args[0] === "--full") return { fullUrl: true, status: false };
-  if (args.length === 1 && args[0] === "--status") return { fullUrl: false, status: true };
-  throw new Error("usage: ccs list [--full | --status]");
+  throw new Error("usage: ccs list [--full]");
 }
 
 function buildModelsUrl(baseURL: string): string | null {
@@ -1495,7 +1512,8 @@ function usageLines(): string[] {
     "  ccs proxy [--history N]              # show proxy status",
     "  ccs proxy [watch|reroute|cancel|capture|search|compact|config|install|restart|restore|serve] # manage proxy state and runtime",
     "  ccs use [NAME]                       # switch to a profile",
-    "  ccs list [--full | --status] | l [--full | --status] # list profiles",
+    "  ccs list [--full] | l [--full]       # list profiles",
+    "  ccs status                           # choose a provider by local status",
     "  ccs config                           # create or update profiles.json, config.toml, and AGENTS.md from the templates",
     "  ccs sync [user@host]                 # pull or push profiles.json with another device over ssh",
     "  ccs add [NAME]                       # create or edit a profile; save after entering its values",
@@ -1524,11 +1542,12 @@ const CCS_COMMAND_SHORTCUTS: Shortcut[] = [
   { key: "m", label: "models" },
   { key: "u", label: "use" },
   { key: "l", label: "list" },
+  { key: "t", label: "status", at: 1 },
   { key: "c", label: "config" },
   { key: "s", label: "sync" },
-  { key: "a", label: "add" },
+  { key: "d", label: "add", at: 1 },
   { key: "r", label: "remove" },
-  { key: "t", label: "stats", at: 1 },
+  { key: "a", label: "stats", at: 2 },
 ];
 const CCS_NAMESPACE_SHORTCUTS: Shortcut[] = [
   { key: "p", label: "proxy" },
@@ -1603,6 +1622,12 @@ export async function runCcs(argv: string[]): Promise<void> {
     setUsageCommand("ccs", [shortcut.label], "shortcut");
     process.exitCode = 0;
     await runCcs([shortcut.label]);
+    return;
+  }
+
+  if (command === "status") {
+    assertExactArgs(args, "status", 0);
+    await printProfileList(profiles, { fullUrl: false, status: true });
     return;
   }
 
