@@ -112,6 +112,12 @@ status. Opening either list sends no provider requests. Interactive Enter in
 the table. Status output omits URLs, keys, API conversion, and added times,
 including after selection.
 
+Schema `6` users can preserve existing request data with the
+[one-time schema migration](./CCS_PROXY_SPEC.md#state-schema-upgrade) before
+running an installed proxy command. Migrated TOTAL counts start from retained
+request history, then accumulate new requests; already trimmed records are
+outside that starting total.
+
 `ccs models [PROFILE]` reads the model list from the selected profile's `v1/models` endpoint and prints `model`, `owned_by`, and `created` columns. With no name it uses the current Codex profile. A name shared by both platforms opens a platform prompt and requires a terminal. The request sends the profile API key as `Authorization: Bearer` and resolves the endpoint from its `baseURL`.
 
 - `https://ai.example.com` and `https://ai.example.com/v1` become `https://ai.example.com/v1/models`.

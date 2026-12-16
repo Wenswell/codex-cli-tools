@@ -135,13 +135,33 @@ When requests are active, the preview lists the requests that would lose their c
 
 Running one-shot `ccs proxy` also replaces a healthy runtime whose protocol or package version does not match the current CLI. `ccs proxy watch` only reads state and health; it does not start, upgrade, or replace a runtime. Use explicit `restart` after an update for a visible preview, confirmation, and result.
 
-`proxy.json.state_schema_version` is independent from package and health protocol versions; the current value is `7`. Schema `7` adds cumulative request counts by platform and profile. Upgrading from schema `6` clears metrics and `proxy-requests.jsonl`, so these totals start at zero after upgrade. A missing or different state schema is a destructive upgrade boundary: installed proxy commands gracefully stop the old runtime, preserve stable installation and local routing fields, keep a valid stored `status_retry` (otherwise use the disabled default), clear metrics and `proxy-requests.jsonl`, write the current schema, and append `ccs_proxy_state_reset` to `proxy.log`. Persisted active rows are not authoritative across process versions; a stop timeout leaves state unchanged. The command prints the schema transition once. Config backups plus event and runtime logs remain intact. A malformed current-schema file remains an error and is not reset.
+`proxy.json.state_schema_version` is independent from package and health protocol versions; the current value is `7`. Schema `7` adds cumulative request counts by platform and profile. To retain schema `6` request data, run the one-time script below before any installed proxy command. A missing or different state schema is otherwise a destructive upgrade boundary: installed proxy commands gracefully stop the old runtime, preserve stable installation and local routing fields, keep a valid stored `status_retry` (otherwise use the disabled default), clear metrics and `proxy-requests.jsonl`, write the current schema, and append `ccs_proxy_state_reset` to `proxy.log`. Persisted active rows are not authoritative across process versions; a stop timeout leaves state unchanged. The command prints the schema transition once. Config backups plus event and runtime logs remain intact. A malformed current-schema file remains an error and is not reset.
 
 If `restart` reports `proxy state file was not found`, inspect the current provider URL. Use `ccs proxy install` only when the provider has a direct URL and no proxy state exists. If the provider still points to the local proxy, restore its direct URL from a known profile or config archive first.
 
 ### State schema upgrade
 
-An earlier state schema is reset automatically by the next installed proxy command. Manual cache deletion and reinstall are not part of the upgrade flow.
+For schema `6` → `7`, run from the repository clone after building and before
+running `ccs proxy`:
+
+```bash
+node scripts/migrate-ccs-proxy-state-v7.js
+ccs proxy
+```
+
+The script uses `CCS_PROXY_STATE_ROOT` or the normal cache directory, verifies
+the running proxy's PID through its local health endpoint, and sends `SIGTERM`
+to drain requests. It reads final state after process exit, saves a private
+`proxy.schema-6.backup.json`, and atomically writes schema `7`. Completed state,
+other counters, settings, and JSONL history stay intact; stale active rows are
+cleared. Per-profile totals count completed forwarded requests across retained
+JSONL and recent state, deduplicated by request ID. Previously trimmed history
+cannot contribute to these totals. A repeated run on schema `7` changes nothing.
+Invalid records abort migration; the script leaves the proxy stopped and reports
+the error. Normal CLI readers continue to require schema `7`.
+
+Other earlier schemas keep the automatic reset behavior. Manual cache deletion
+and reinstall are not part of the upgrade flow.
 
 ### Explicit restart
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { once } from "node:events";
 import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +9,7 @@ import test from "node:test";
 import { runCcs as runCcsCommand } from "../dist/commands/ccs.js";
 import { readTopLevelTomlString } from "../dist/lib/toml.js";
 import { shutdownProxyRuntime } from "../dist/commands/ccs-proxy.js";
-import { captureStdout, execNodeStdout, KEYS, runInteractive } from "./helpers/terminal.js";
+import { captureStdout, execNodeStdout, KEYS, runInteractive, spawnNode } from "./helpers/terminal.js";
 
 const repoRoot = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const templateModel = readTopLevelTomlString(await readFile(join(repoRoot, "config", "codex-config.toml"), "utf8"), "model");
@@ -486,37 +487,7 @@ test("ccs status shows provider counts and request and search results", async ()
   await writeProxyStateForRunTest(home, stateRoot, proxyPort);
   const statePath = join(stateRoot, "proxy.json");
   const state = JSON.parse(await readFile(statePath, "utf8"));
-  const request = (profile, path, completedAt, status, finalAction) => ({
-    schema_version: 10,
-    id: `${profile}-${completedAt}`,
-    started_at: completedAt,
-    completed_at: completedAt,
-    method: "POST",
-    path,
-    protocol_conversion: null,
-    conversion_failure_stage: null,
-    status,
-    upstream_status: status,
-    client_status: status,
-    final_action: finalAction,
-    failure_summary: null,
-    upstream: profile,
-    attempts: 1,
-    latency_ms: 10,
-    client_ttfb_ms: null,
-    upstream_wait_ms: null,
-    request_bytes: 1,
-    response_bytes: 1,
-    session: null,
-    client_turn_id: null,
-    client_request_attempt: 1,
-    request_kind: "normal",
-    request_model: null,
-    request_reasoning_effort: null,
-    request_body_sha256: null,
-    retry_summary: { total: 0, upstream_capacity: 0, http_429: 0, http_503: 0 },
-    error: null,
-  });
+  const request = completedProxyRequest;
   state.metrics.profile_request_counts = {
     codex: { recent: 8, healthy: 4, broken_stream: 3 },
     claude: { recent: 2 },
@@ -555,6 +526,99 @@ test("ccs status shows provider counts and request and search results", async ()
     );
     await assert.rejects(() => runCcs(["dist/bin/ccs.js", "status", "--full"], home), /usage: ccs status/);
     assert.equal(await readFile(join(home, ".config", "codex-tools", "profiles.json"), "utf8"), sourceProfiles);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("manual proxy migration preserves history and counts requests completed during shutdown once", async () => {
+  const home = await writeProfiles({ profiles: { codex: { pool: { baseURL: "https://pool.example.test", apiKey: "key" } } } });
+  const stateRoot = join(home, "proxy");
+  const statePath = join(stateRoot, "proxy.json");
+  const historyPath = join(stateRoot, "proxy-requests.jsonl");
+  const port = await reservePort();
+  await writeProxyStateForRunTest(home, stateRoot, port);
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  state.state_schema_version = 6;
+  delete state.metrics.profile_request_counts;
+  const request = (profile, path, index) => completedProxyRequest(profile, path, `2026-01-01T00:00:0${index}.000Z`, 200, "passed");
+  const recent = request("pool", "/v1/responses", 1);
+  const stateOnly = request("pool", "/alpha/search", 2);
+  const final = request("pool", "/v1/messages", 3);
+  state.metrics.recent_requests = [stateOnly, recent];
+  state.metrics.active_requests = [{ ...final, completed_at: null }];
+  await writeFile(statePath, JSON.stringify(state));
+  const history = [recent, request("pool", "/v1/responses", 0), request(null, "/v1/responses", 4)];
+  await writeFile(historyPath, history.map(JSON.stringify).join("\n") + "\n");
+  const child = spawnNode(["--input-type=module", "-e", `
+    import { createServer } from "node:http";
+    import { readFile, writeFile, appendFile, rm } from "node:fs/promises";
+    const statePath = ${JSON.stringify(statePath)};
+    const pidPath = ${JSON.stringify(join(stateRoot, "proxy.pid"))};
+    const final = ${JSON.stringify(final)};
+    const server = createServer((_request, response) => response.end(JSON.stringify({ status: "ok", pid: process.pid })));
+    process.once("SIGTERM", () => server.close(async () => {
+      const state = JSON.parse(await readFile(statePath, "utf8"));
+      state.metrics.recent_requests.unshift(final);
+      await writeFile(statePath, JSON.stringify(state));
+      await appendFile(${JSON.stringify(historyPath)}, JSON.stringify(final) + "\\n");
+      await rm(pidPath);
+      process.exit(0);
+    }));
+    await new Promise((resolve) => server.listen(${port}, "127.0.0.1", resolve));
+    await writeFile(pidPath, String(process.pid));
+    process.send("ready");
+  `], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const exited = once(child, "exit");
+  try {
+    await once(child, "message");
+    const env = { CCS_PROXY_STATE_ROOT: stateRoot, XDG_CACHE_HOME: join(home, ".cache") };
+    const output = await runCcs(["scripts/migrate-ccs-proxy-state-v7.js"], home, env);
+    assert.match(output, /Migrated schema 6 -> 7: 4 retained forwarded requests/);
+    assert.deepEqual(await exited, [0, null]);
+    state.metrics.recent_requests.unshift(final);
+    const sourceText = JSON.stringify(state);
+    const migrated = await readFile(statePath, "utf8");
+    assert.deepEqual(JSON.parse(migrated), {
+      ...state,
+      state_schema_version: 7,
+      metrics: { ...state.metrics, active_requests: [], profile_request_counts: { codex: { pool: 3 }, claude: { pool: 1 } } },
+    });
+    const backupPath = join(stateRoot, "proxy.schema-6.backup.json");
+    assert.equal(await readFile(backupPath, "utf8"), sourceText);
+    assert.equal((await stat(backupPath)).mode & 0o777, 0o600);
+    assert.equal((await stat(statePath)).mode & 0o777, 0o600);
+    const finalHistory = [...history, final].map(JSON.stringify).join("\n") + "\n";
+    assert.equal(await readFile(historyPath, "utf8"), finalHistory);
+    assert.match(await runCcs(["dist/bin/ccs.js", "status"], home, env), /pool\s+-\s+2\s+3\s+OK 200/);
+    assert.match(await runCcs(["scripts/migrate-ccs-proxy-state-v7.js"], home, env), /already schema 7/);
+    assert.equal(await readFile(statePath, "utf8"), migrated);
+    assert.equal(await readFile(backupPath, "utf8"), sourceText);
+    assert.equal(await readFile(historyPath, "utf8"), finalHistory);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exited;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("manual proxy migration rejects invalid history without changing state", async () => {
+  const home = await mkdtemp(join(tmpdir(), "ccs-migration-home-"));
+  const stateRoot = join(home, "proxy");
+  await writeProxyStateForRunTest(home, stateRoot, await reservePort());
+  const statePath = join(stateRoot, "proxy.json");
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  state.state_schema_version = 6;
+  delete state.metrics.profile_request_counts;
+  const sourceText = JSON.stringify(state);
+  const invalidHistory = '{"id":"missing-request-fields"}\n';
+  await writeFile(statePath, sourceText);
+  await writeFile(join(stateRoot, "proxy-requests.jsonl"), invalidHistory);
+  try {
+    await assert.rejects(() => runCcs(["scripts/migrate-ccs-proxy-state-v7.js"], home, { CCS_PROXY_STATE_ROOT: stateRoot }), /Invalid request record/);
+    assert.equal(await readFile(statePath, "utf8"), sourceText);
+    assert.equal(await readFile(join(stateRoot, "proxy-requests.jsonl"), "utf8"), invalidHistory);
+    await assert.rejects(access(join(stateRoot, "proxy.schema-6.backup.json")));
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -1588,6 +1652,40 @@ async function writeProfiles(profiles) {
   await mkdir(configDir, { recursive: true });
   await writeFile(join(configDir, "profiles.json"), JSON.stringify(profiles, null, 2), "utf8");
   return home;
+}
+
+function completedProxyRequest(profile, path, completedAt, status, finalAction) {
+  return {
+    schema_version: 10,
+    id: `${profile}-${path}-${completedAt}`,
+    started_at: completedAt,
+    completed_at: completedAt,
+    method: "POST",
+    path,
+    protocol_conversion: null,
+    conversion_failure_stage: null,
+    status,
+    upstream_status: status,
+    client_status: status,
+    final_action: finalAction,
+    failure_summary: null,
+    upstream: profile,
+    attempts: 1,
+    latency_ms: 10,
+    client_ttfb_ms: null,
+    upstream_wait_ms: null,
+    request_bytes: 1,
+    response_bytes: 1,
+    session: null,
+    client_turn_id: null,
+    client_request_attempt: 1,
+    request_kind: "normal",
+    request_model: null,
+    request_reasoning_effort: null,
+    request_body_sha256: null,
+    retry_summary: { total: 0, upstream_capacity: 0, http_429: 0, http_503: 0 },
+    error: null,
+  };
 }
 
 async function writeProxyStateForRunTest(home, stateRoot, proxyPort) {
