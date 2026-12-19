@@ -45,27 +45,27 @@ export function textUnderline(value) {
 export function textDim(value) {
     return withAnsi(2, value);
 }
-export function textAnsi256(code, value) {
-    return withAnsi(`38;5;${code}`, value);
+export function textAnsi16(code, value) {
+    return withAnsi(code, value);
 }
 export function textBlue(value) {
-    return withAnsi("38;5;81", value);
+    return textAnsi16(34, value);
 }
 export function textCyan(value) {
-    return withAnsi("38;5;45", value);
+    return textAnsi16(36, value);
 }
 export function textGreen(value) {
-    return withAnsi("38;5;114", value);
+    return textAnsi16(32, value);
 }
 export function textMagenta(value) {
-    return withAnsi("38;5;213", value);
+    return textAnsi16(35, value);
 }
 export function textRed(value) {
-    return withAnsi("38;5;203", value);
+    return textAnsi16(31, value);
 }
 export function textYellow(value) {
-    return withAnsi("38;5;221", value);
+    return textAnsi16(33, value);
 }
-export function bgDarkBlue(value) {
-    return withAnsi("38;5;231;48;5;24", value);
+export function textInverse(value) {
+    return withAnsi(7, value);
 }

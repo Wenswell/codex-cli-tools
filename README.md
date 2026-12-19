@@ -6,7 +6,8 @@ Includes Codex and Claude wrappers, provider profile switching, a local request
 proxy, image generation, network monitoring, environment configuration, and
 Codex session maintenance.
 
-TTY output uses color for status, paths, warnings, and summaries. Set `NO_COLOR=1` to disable colors.
+TTY output uses terminal-theme colors for status, paths, warnings, and summaries.
+Set `NO_COLOR=1` to disable colors.
 
 ## Quick start
 

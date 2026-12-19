@@ -1,7 +1,7 @@
 import { formatCompactBytes, formatCompactRate } from "../../lib/format.js";
 import { renderTable, styleTableRow, type TableColumn } from "../../lib/table.js";
 import { createTextStyle, type TextStyle } from "../../lib/style.js";
-import { bgDarkBlue } from "../../lib/text.js";
+import { textInverse } from "../../lib/text.js";
 import { fitTerminalLine, terminalColumns } from "../../lib/terminal.js";
 import { formatDuration, formatSeconds } from "./config.js";
 import { toJsonFailure, toJsonResult } from "./records.js";
@@ -155,7 +155,7 @@ function clvmMonitorTitle(config: RuntimeConfig): string[] {
   if (!config.autoCloseEnabled) {
     return [];
   }
-  return [bgDarkBlue(" clvm monitor ")];
+  return [textInverse(" clvm monitor ")];
 }
 
 function printCurrentConnections(shownConnections: ConnectionEntry[], layout: Layout, style: TextStyle, stream: NodeJS.WriteStream): void {

@@ -3,7 +3,7 @@ import { ensureDir, readTextIfExists, writeTextFile, writeTextFileAtomic } from 
 import { parseJsonObject, stringifyJson } from "./json.js";
 import { claudeSettingsPath, codexAuthPath, codexConfigPath, codexDir } from "./paths.js";
 import type { Platform } from "./profiles.js";
-import { textAnsi256, textGreen } from "./text.js";
+import { textGreen, textYellow } from "./text.js";
 import { readTomlBaseUrl, updateTomlBaseUrl } from "./toml.js";
 
 // What each client application currently uses, read from its own config files.
@@ -17,10 +17,10 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   claude: "Claude Code",
 };
 
-// Platform identifiers print in upper case with a fixed color each: Codex green, Claude orange.
+// Platform identifiers use terminal-theme colors: Codex green, Claude yellow/orange.
 export function colorPlatform(platform: Platform, suffix = ""): string {
   const label = `${platform.toUpperCase()}${suffix}`;
-  return platform === "codex" ? textGreen(label) : textAnsi256(208, label);
+  return platform === "codex" ? textGreen(label) : textYellow(label);
 }
 
 // The client config files `ccs use` writes for each platform.

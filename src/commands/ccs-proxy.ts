@@ -21,7 +21,7 @@ import { assertProfile, configObject, currentProfileName, profileFor, profilesOf
 import { recordProfileUsage } from "../lib/profile-usage.js";
 import { formatShortcut, input, isInteractive, multiSelect, readShortcutKey, select, type Choice, type Shortcut } from "../lib/prompt.js";
 import { setUsageCommand } from "../lib/usage.js";
-import { bgDarkBlue, textAnsi256, textBlue, textBold, textDim, textGreen, textRed, textYellow, truncateVisible, visibleLength } from "../lib/text.js";
+import { textAnsi16, textBlue, textBold, textDim, textGreen, textInverse, textRed, textYellow, truncateVisible, visibleLength } from "../lib/text.js";
 import { readTomlBaseUrl, readTomlProviderBaseUrl, readTopLevelTomlString, updateTomlProviderBaseUrl } from "../lib/toml.js";
 import { renderTable, styleTableRow, type TableColumn, type TableRow } from "../lib/table.js";
 import { fitTerminalLine } from "../lib/terminal.js";
@@ -398,7 +398,7 @@ const PROXY_HISTORY_TABLE_COLUMNS: TableColumn[] = [
   { key: "size", title: "size", width: PROXY_TABLE_SIZE_WIDTH, align: "right" },
   { key: "error", title: "result", flex: true, minWidth: 12, align: "left" },
 ];
-const PROXY_SESSION_COLOR_CODES = [39, 48, 51, 69, 114, 135, 177, 190, 198, 202, 214];
+const PROXY_SESSION_COLOR_CODES = [31, 32, 33, 34, 35, 36, 91, 92, 93, 94, 95];
 
 function statePath(stateRoot: string): string {
   return path.join(stateRoot, PROXY_STATE_FILE);
@@ -1604,7 +1604,7 @@ function formatProxyStatusLine(now: Date, state: ProxyState | null, runtime: Pro
     ? []
     : [runtimeLabel, proxy, `pid=${pid}`, `v${version}/p${protocol}`];
   return [
-    bgDarkBlue(" ccs proxy "),
+    textInverse(" ccs proxy "),
     textDim(now.toLocaleTimeString("en-GB", { hour12: false })),
     ...(statusRetry ? [statusRetry] : []),
     ...latency,
@@ -1807,7 +1807,7 @@ function formatProxySession(value: string | null, colorIndexes: ReadonlyMap<stri
   if (colorIndex === undefined) {
     throw new Error(`visible proxy session color was not allocated: ${value}`);
   }
-  return textAnsi256(PROXY_SESSION_COLOR_CODES[colorIndex], text);
+  return textAnsi16(PROXY_SESSION_COLOR_CODES[colorIndex], text);
 }
 
 function allocateProxySessionColorIndexes(records: ProxyRequestRecord[]): Map<string, number> {
@@ -4572,7 +4572,7 @@ function formatCaptureSession(task: NonNullable<ProxyCaptureStatus["task"]>): st
 function proxyCaptureFrame(status: ProxyCaptureStatus): string[] {
   const task = status.task!;
   return [
-    `${bgDarkBlue(" ccs proxy capture ")}  ${textDim(new Date().toLocaleTimeString("en-GB", { hour12: false }))}`,
+    `${textInverse(" ccs proxy capture ")}  ${textDim(new Date().toLocaleTimeString("en-GB", { hour12: false }))}`,
     "",
     `capture:   ${textGreen("active")}`,
     `target:    ${formatCaptureTarget(task)}`,

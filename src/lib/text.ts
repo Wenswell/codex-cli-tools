@@ -57,34 +57,34 @@ export function textDim(value: string): string {
   return withAnsi(2, value);
 }
 
-export function textAnsi256(code: number, value: string): string {
-  return withAnsi(`38;5;${code}`, value);
+export function textAnsi16(code: number, value: string): string {
+  return withAnsi(code, value);
 }
 
 export function textBlue(value: string): string {
-  return withAnsi("38;5;81", value);
+  return textAnsi16(34, value);
 }
 
 export function textCyan(value: string): string {
-  return withAnsi("38;5;45", value);
+  return textAnsi16(36, value);
 }
 
 export function textGreen(value: string): string {
-  return withAnsi("38;5;114", value);
+  return textAnsi16(32, value);
 }
 
 export function textMagenta(value: string): string {
-  return withAnsi("38;5;213", value);
+  return textAnsi16(35, value);
 }
 
 export function textRed(value: string): string {
-  return withAnsi("38;5;203", value);
+  return textAnsi16(31, value);
 }
 
 export function textYellow(value: string): string {
-  return withAnsi("38;5;221", value);
+  return textAnsi16(33, value);
 }
 
-export function bgDarkBlue(value: string): string {
-  return withAnsi("38;5;231;48;5;24", value);
+export function textInverse(value: string): string {
+  return withAnsi(7, value);
 }

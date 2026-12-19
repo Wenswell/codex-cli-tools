@@ -87,6 +87,10 @@ unification and migration of the CLI's interactive controls.
 ## CLI Output
 
 - Nested command status pages limit their compact `commands:` summary to the current command family.
+- Semantic terminal colors use the standard ANSI 16-color palette so the terminal
+  theme controls contrast. Use inverse video for compact emphasis that should
+  adapt to the default foreground and background; avoid fixed 256-color values
+  for routine text.
 - Keep labeled output compact and aligned where practical. Command footer rows
   stay on one line and are not width-dependent.
 
