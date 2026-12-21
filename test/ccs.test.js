@@ -308,6 +308,9 @@ test("ccs status keys run one highlighted command and other keys exit", async ()
     assert.doesNotMatch(exited.output, /^ccs \d/m);
     assert.doesNotMatch(exited.output, /Usage:/);
 
+    const stats = await runCcsInteractive([], home, [["press a highlighted key", "s"]]);
+    assert.match(stats.output, /records:/);
+
     const status = await runCcsInteractive([], home, [
       ["press a highlighted key", "t"],
       ["SEL CUR PROFILE", KEYS.enter],
@@ -329,6 +332,37 @@ test("ccs status keys run one highlighted command and other keys exit", async ()
     assert.doesNotMatch(plain, /^commands:.*\[/m);
     assert.doesNotMatch(plain, /press a highlighted key/);
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ccs proxy footer uses r for reroute", async () => {
+  const packageJson = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
+  const { server, baseUrl } = await startJsonServer((request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/__codex_proxy/health") {
+      response.end(JSON.stringify({ status: "ok", pid: process.pid, version: packageJson.version, protocol: 10, status_retry_enabled: false }));
+      return;
+    }
+    if (request.url === "/__codex_proxy/reroute") {
+      response.end(JSON.stringify({ profile: "test001", requests: [] }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  const home = await writeProfiles({
+    profiles: { codex: { test001: { baseURL: "https://test001.example.test", apiKey: "test001-key" } } },
+    current: { codex: "test001" },
+  });
+  const stateRoot = join(home, ".cache", "codex-tools", "proxy");
+  try {
+    await writeProxyStateForRunTest(home, stateRoot, Number(new URL(baseUrl).port));
+    const { output } = await runCcsInteractive(["proxy"], home, [["press a highlighted key", "r"]], {
+      CCS_PROXY_STATE_ROOT: stateRoot,
+    });
+    assert.match(output, /no waiting 429\/503 requests/);
+  } finally {
+    await closeServer(server);
     await rm(home, { recursive: true, force: true });
   }
 });
@@ -1504,7 +1538,8 @@ test("ccs add edits a chosen profile or creates a new one with masked keys", asy
     assert.match(edited.output, /gpt-local/);
 
     const secret = "local-secret-abcdef";
-    const created = await runCcsInteractive(["add"], home, [
+    const created = await runCcsInteractive([], home, [
+      ["press a highlighted key", "a"],
       ["Profile platform", KEYS.enter],
       ["Profile name", `test001${KEYS.enter}`],
       ["baseURL", `${baseUrl}${KEYS.enter}`],

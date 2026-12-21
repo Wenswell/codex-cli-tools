@@ -54,7 +54,7 @@ commands:   version | PROFILE | models | use | list | status | config | sync | a
 namespaces: proxy | --help
 ```
 
-In a terminal, the footer highlights one letter per command and waits for a key: `v`ersion, `m`odels, `u`se, `l`ist, s`t`atus, `c`onfig, `s`ync, a`d`d, `r`emove, st`a`ts, `p`roxy, and `h`elp. The key runs that command once and exits; any other key exits. `ccs proxy` works the same way after its snapshot: `w`atch, `c`apture, ca`n`cel, `r`eroute, `m`ode, `s`earch, com`p`act, con`f`ig, and res`t`art. Each key target is read-only or opens a selection or preview that `Esc` cancels. Without a terminal, the footer is plain text and the command exits immediately.
+In a terminal, the footer highlights one mnemonic letter per command and waits for a key: `v`ersion, `m`odels, `u`se, `l`ist, s`t`atus, `c`onfig, s`y`nc, `a`dd, `r`emove, `s`tats, `p`roxy, and `h`elp. The key runs that command once and exits; any other key exits. `ccs proxy` works the same way after its snapshot: `w`atch, `c`apture, ca`n`cel, `r`eroute, `s`earch, co`m`pact, con`f`ig, and res`t`art. Each key target is read-only or opens a selection or preview that `Esc` cancels. Without a terminal, the footer is plain text and the command exits immediately.
 
 Supported commands:
 

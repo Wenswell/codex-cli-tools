@@ -1544,10 +1544,10 @@ const CCS_COMMAND_SHORTCUTS: Shortcut[] = [
   { key: "l", label: "list" },
   { key: "t", label: "status", at: 1 },
   { key: "c", label: "config" },
-  { key: "s", label: "sync" },
-  { key: "d", label: "add", at: 1 },
+  { key: "y", label: "sync", at: 1 },
+  { key: "a", label: "add" },
   { key: "r", label: "remove" },
-  { key: "a", label: "stats", at: 2 },
+  { key: "s", label: "stats" },
 ];
 const CCS_NAMESPACE_SHORTCUTS: Shortcut[] = [
   { key: "p", label: "proxy" },

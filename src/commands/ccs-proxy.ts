@@ -4766,9 +4766,9 @@ const PROXY_SHORTCUTS: Shortcut[] = [
   { key: "w", label: "watch" },
   { key: "c", label: "capture" },
   { key: "n", label: "cancel", at: 2 },
-  { key: "e", label: "reroute", at: 1 },
+  { key: "r", label: "reroute" },
   { key: "s", label: "search" },
-  { key: "p", label: "compact", at: 3 },
+  { key: "m", label: "compact", at: 2 },
   { key: "f", label: "config", at: 3 },
   { key: "t", label: "restart", at: 3 },
 ];
